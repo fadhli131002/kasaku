@@ -233,6 +233,7 @@ export function PeekExpandSheet({
                   </div>
                   <button
                     type="button"
+                    onPointerDown={(e) => e.stopPropagation()}
                     onClick={dismissSheet}
                     aria-label="Tutup pratinjau"
                     className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-black/10 dark:hover:bg-white/10"

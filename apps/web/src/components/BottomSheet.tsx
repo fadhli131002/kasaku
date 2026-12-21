@@ -42,6 +42,9 @@ export function BottomSheet({
   }, [open, onClose]);
 
   const onPointerDown = (e: React.PointerEvent) => {
+    if ((e.target as HTMLElement).closest('button, a, input, select, textarea')) {
+      return;
+    }
     startYRef.current = e.clientY;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   };
@@ -97,6 +100,7 @@ export function BottomSheet({
                 <h2 className="headline-text">{title}</h2>
                 <button
                   type="button"
+                  onPointerDown={(e) => e.stopPropagation()}
                   onClick={onClose}
                   aria-label="Tutup"
                   className="flex h-11 w-11 items-center justify-center rounded-full transition-colors hover:bg-black/5 dark:hover:bg-white/10"

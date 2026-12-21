@@ -10,57 +10,32 @@ const XIcon = forwardRef<AnimatedIconHandle, AnimatedIconProps>(
     const [scope, animate] = useAnimate();
 
     const start = useCallback(async () => {
-      // Rotate the X icon slightly and add a scale effect
       animate(
-        ".x-line-1",
+        scope.current,
         {
-          rotate: 15,
-          scale: 1.1,
+          rotate: 90,
+          scale: 1.06,
         },
         {
-          duration: 0.2,
+          duration: 0.22,
           ease: "easeOut",
         },
       );
-
-      animate(
-        ".x-line-2",
-        {
-          rotate: -15,
-          scale: 1.1,
-        },
-        {
-          duration: 0.2,
-          ease: "easeOut",
-        },
-      );
-    }, [animate]);
+    }, [animate, scope]);
 
     const stop = useCallback(async () => {
       animate(
-        ".x-line-1",
+        scope.current,
         {
           rotate: 0,
           scale: 1,
         },
         {
-          duration: 0.2,
+          duration: 0.22,
           ease: "easeInOut",
         },
       );
-
-      animate(
-        ".x-line-2",
-        {
-          rotate: 0,
-          scale: 1,
-        },
-        {
-          duration: 0.2,
-          ease: "easeInOut",
-        },
-      );
-    }, [animate]);
+    }, [animate, scope]);
 
     useImperativeHandle(ref, () => ({
       startAnimation: start,
