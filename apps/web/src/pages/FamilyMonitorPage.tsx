@@ -15,6 +15,7 @@ import { DatePicker } from '../components/DatePicker';
 import { EmptyState, ErrorState, LoadingState } from '../components/EmptyState';
 import { SegmentedControl } from '../components/MotionPrimitives';
 import { PageHeader } from '../components/PageHeader';
+import { ReceiptAttachmentField, uploadReceiptAttachment } from '../components/ReceiptAttachment';
 import { RupiahInput } from '../components/RupiahInput';
 import { SelectField } from '../components/SelectField';
 import {
@@ -22,7 +23,9 @@ import {
   ArrowNarrowLeftIcon,
   ArrowNarrowRightIcon,
   ArrowNarrowUpIcon,
+  CameraIcon,
   CreditCardIcon,
+  FileDescriptionIcon,
   MagnifierIcon,
   PlusIcon,
   RightChevronIcon,
@@ -95,6 +98,8 @@ interface MemberOverview {
     occurredOn: string;
     note: string;
     isAdjustment: boolean;
+    receiptId?: string | null;
+    receiptMimeType?: string | null;
     wallet: { id: string; name: string; type: string; isFamilyShared: boolean };
     category: { id: string; name: string; kind: string; isSystem: boolean };
   }[];
@@ -154,6 +159,8 @@ interface FamilyReportResponse {
     toWalletName: string;
     toInstitution: string | null;
     note: string;
+    receiptId?: string | null;
+    receiptMimeType?: string | null;
   }[];
 }
 
@@ -183,6 +190,7 @@ export function FamilyMonitorPage() {
   const [sendFee, setSendFee] = useState('0');
   const [sendDate, setSendDate] = useState(getTodayWib());
   const [sendNote, setSendNote] = useState('');
+  const [sendProofFile, setSendProofFile] = useState<File | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
 
   const membersQuery = useQuery({
@@ -234,6 +242,7 @@ export function FamilyMonitorPage() {
     setSendFee('0');
     setSendDate(getTodayWib());
     setSendNote('');
+    setSendProofFile(null);
     if (ownWallets.length > 0 && !fromWalletId) setFromWalletId(ownWallets[0].id);
     if (transferTargets.length > 0) {
       const first = transferTargets[0];
@@ -254,6 +263,12 @@ export function FamilyMonitorPage() {
       if (!dstWallet) throw new Error('Pilih rekening / dompet tujuan anggota.');
       if (amt <= 0) throw new Error('Nominal kirim harus lebih dari Rp 0.');
 
+      let uploadedReceiptId: string | undefined;
+      if (sendProofFile) {
+        const uploaded = await uploadReceiptAttachment(sendProofFile);
+        uploadedReceiptId = uploaded.id;
+      }
+
       return apiRequest<{ recipientName: string; recipientWalletName: string }>(
         '/transactions/family-transfer',
         {
@@ -265,6 +280,7 @@ export function FamilyMonitorPage() {
             adminFee: fee,
             occurredOn: sendDate,
             note: sendNote.trim(),
+            ...(uploadedReceiptId ? { receiptId: uploadedReceiptId } : {}),
           }),
         }
       );
@@ -536,7 +552,25 @@ export function FamilyMonitorPage() {
                             )}
                           </span>
                           <div className="min-w-0">
-                            <p className="truncate text-sm font-semibold">{t.category.name}</p>
+                            <div className="flex items-center gap-1.5">
+                              <p className="truncate text-sm font-semibold">{t.category.name}</p>
+                              {t.receiptId && (
+                                <a
+                                  href={`/api/v1/receipts/${t.receiptId}/image`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                                  style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                                >
+                                  {t.receiptMimeType === 'application/pdf' ? (
+                                    <FileDescriptionIcon size={11} />
+                                  ) : (
+                                    <CameraIcon size={11} />
+                                  )}
+                                  <span>Bukti</span>
+                                </a>
+                              )}
+                            </div>
                             <p className="truncate text-xs" style={{ color: 'var(--text-secondary)' }}>
                               {formatShortDate(t.occurredOn)} · {t.wallet.name}
                               {t.note ? ` · ${t.note}` : ''}
@@ -802,10 +836,28 @@ export function FamilyMonitorPage() {
                     {report.familyTransfers.map((tr) => (
                       <li key={tr.pairId} className="flex items-center justify-between gap-3 py-3">
                         <div className="min-w-0">
-                          <p className="text-sm font-bold">
-                            {tr.fromOwnerName} ({tr.fromInstitution || tr.fromWalletName}) →{' '}
-                            {tr.toOwnerName} ({tr.toInstitution || tr.toWalletName})
-                          </p>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="text-sm font-bold">
+                              {tr.fromOwnerName} ({tr.fromInstitution || tr.fromWalletName}) →{' '}
+                              {tr.toOwnerName} ({tr.toInstitution || tr.toWalletName})
+                            </p>
+                            {tr.receiptId && (
+                              <a
+                                href={`/api/v1/receipts/${tr.receiptId}/image`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                                style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                              >
+                                {tr.receiptMimeType === 'application/pdf' ? (
+                                  <FileDescriptionIcon size={11} />
+                                ) : (
+                                  <CameraIcon size={11} />
+                                )}
+                                <span>Bukti</span>
+                              </a>
+                            )}
+                          </div>
                           <p className="truncate text-xs" style={{ color: 'var(--text-secondary)' }}>
                             {formatShortDate(tr.occurredOn)} · {tr.note}
                           </p>
@@ -1100,6 +1152,13 @@ export function FamilyMonitorPage() {
               />
             </div>
           </div>
+
+          <ReceiptAttachmentField
+            file={sendProofFile}
+            onFileChange={setSendProofFile}
+            disabled={sendFundsMutation.isPending}
+            label="Bukti Transfer / Struk / Invoice (opsional)"
+          />
 
           <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
             Saldo rekening Anda otomatis berkurang dan saldo rekening penerima otomatis bertambah.

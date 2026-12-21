@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { FastifyInstance } from 'fastify';
-import { CategoryKind, Prisma, TransactionKind } from '@prisma/client';
+import { CategoryKind, Prisma, TransactionKind, UserRole } from '@prisma/client';
 import { z } from 'zod';
 import { bigIntToNumber } from '../lib/balance.js';
 import { AppError } from '../lib/errors.js';
@@ -18,6 +18,8 @@ const createTransactionSchema = z.object({
   categoryId: z.string().min(1, 'Kategori wajib dipilih.'),
   note: z.string().trim().max(300).optional().default(''),
   clientId: z.string().trim().min(1).max(100).optional(),
+  receiptId: z.string().min(1).nullable().optional(),
+  visibleToFamily: z.boolean().optional().default(false),
 });
 
 const updateTransactionSchema = z.object({
@@ -27,6 +29,8 @@ const updateTransactionSchema = z.object({
   walletId: z.string().min(1).optional(),
   categoryId: z.string().min(1).optional(),
   note: z.string().trim().max(300).optional(),
+  receiptId: z.string().min(1).nullable().optional(),
+  visibleToFamily: z.boolean().optional(),
 });
 
 const listQuerySchema = z.object({
@@ -35,6 +39,8 @@ const listQuerySchema = z.object({
   walletId: z.string().optional(),
   categoryId: z.string().optional(),
   kind: z.enum(['income', 'expense']).optional(),
+  scope: z.enum(['all', 'mine', 'family']).optional().default('all'),
+  memberId: z.string().optional(),
   search: z.string().trim().max(100).optional(),
   cursor: z.string().optional(),
   limit: z.coerce.number().int().min(1).max(100).default(30),
@@ -77,6 +83,7 @@ function serializeTransaction(
     occurredOn: Date;
     note: string;
     isAdjustment: boolean;
+    visibleToFamily: boolean;
     transferPairId: string | null;
     clientId: string | null;
     receiptId: string | null;
@@ -85,7 +92,8 @@ function serializeTransaction(
     updatedAt: Date;
     wallet: { id: string; name: string; type: string; isFamilyShared?: boolean };
     category: { id: string; name: string; kind: string; isSystem: boolean };
-    user?: { id: string; displayName: string };
+    user?: { id: string; displayName: string; role?: UserRole };
+    receipt?: { id: string; mimeType: string } | null;
   },
   currentUserId?: string
 ) {
@@ -98,9 +106,11 @@ function serializeTransaction(
     occurredOn: formatDateOnly(t.occurredOn),
     note: t.note,
     isAdjustment: t.isAdjustment,
+    visibleToFamily: t.visibleToFamily,
     transferPairId: t.transferPairId,
     clientId: t.clientId,
     receiptId: t.receiptId,
+    receiptMimeType: t.receipt?.mimeType ?? null,
     createdAt: t.createdAt.toISOString(),
     updatedAt: t.updatedAt.toISOString(),
     wallet: t.wallet,
@@ -109,6 +119,7 @@ function serializeTransaction(
       ? {
           id: t.user.id,
           displayName: t.user.displayName,
+          role: t.user.role,
           isSelf: currentUserId ? t.user.id === currentUserId : true,
         }
       : undefined,
@@ -118,20 +129,49 @@ function serializeTransaction(
 export async function transactionRoutes(app: FastifyInstance) {
   app.get('/transactions', { preHandler: [requireAuthCompleted] }, async (request) => {
     const query = listQuerySchema.parse(request.query);
-    const userId = request.user!.id;
-    const householdId = request.user!.householdId;
+    const current = request.user!;
+    const userId = current.id;
+    const householdId = current.householdId;
+    const isAdmin = current.role === UserRole.admin;
 
-    const accessFilter: Prisma.TransactionWhereInput = {
-      OR: [
-        { userId },
-        {
-          wallet: {
-            isFamilyShared: true,
-            user: { householdId },
-          },
-        },
-      ],
-    };
+    let accessFilter: Prisma.TransactionWhereInput;
+    if (isAdmin) {
+      if (query.scope === 'mine') {
+        accessFilter = { userId };
+      } else if (query.scope === 'family') {
+        accessFilter = {
+          userId: query.memberId ? query.memberId : { not: userId },
+          user: { householdId },
+        };
+      } else {
+        accessFilter = query.memberId
+          ? { userId: query.memberId, user: { householdId } }
+          : { user: { householdId } };
+      }
+    } else {
+      if (query.scope === 'mine') {
+        accessFilter = {
+          OR: [
+            { userId },
+            { wallet: { isFamilyShared: true, user: { householdId } } },
+          ],
+        };
+      } else if (query.scope === 'family') {
+        accessFilter = {
+          userId: { not: userId },
+          visibleToFamily: true,
+          user: { householdId, role: UserRole.admin },
+        };
+      } else {
+        accessFilter = {
+          OR: [
+            { userId },
+            { wallet: { isFamilyShared: true, user: { householdId } } },
+            { visibleToFamily: true, user: { householdId, role: UserRole.admin } },
+          ],
+        };
+      }
+    }
 
     const andConditions: Prisma.TransactionWhereInput[] = [accessFilter];
 
@@ -141,6 +181,7 @@ export async function transactionRoutes(app: FastifyInstance) {
           { note: { contains: query.search, mode: 'insensitive' } },
           { category: { name: { contains: query.search, mode: 'insensitive' } } },
           { wallet: { name: { contains: query.search, mode: 'insensitive' } } },
+          { user: { displayName: { contains: query.search, mode: 'insensitive' } } },
         ],
       });
     }
@@ -184,7 +225,8 @@ export async function transactionRoutes(app: FastifyInstance) {
       include: {
         wallet: { select: { id: true, name: true, type: true, isFamilyShared: true } },
         category: { select: { id: true, name: true, kind: true, isSystem: true } },
-        user: { select: { id: true, displayName: true } },
+        user: { select: { id: true, displayName: true, role: true } },
+        receipt: { select: { id: true, mimeType: true } },
       },
     });
 
@@ -266,17 +308,33 @@ export async function transactionRoutes(app: FastifyInstance) {
 
   app.get('/transactions/:id', { preHandler: [requireAuthCompleted] }, async (request) => {
     const { id } = z.object({ id: z.string().min(1) }).parse(request.params);
+    const current = request.user!;
+    const accessWhere: Prisma.TransactionWhereInput =
+      current.role === UserRole.admin
+        ? { id, deletedAt: null, user: { householdId: current.householdId } }
+        : {
+            id,
+            deletedAt: null,
+            OR: [
+              { userId: current.id },
+              { wallet: { isFamilyShared: true, user: { householdId: current.householdId } } },
+              { visibleToFamily: true, user: { householdId: current.householdId, role: UserRole.admin } },
+            ],
+          };
+
     const txn = await prisma.transaction.findFirst({
-      where: { id, userId: request.user!.id, deletedAt: null },
+      where: accessWhere,
       include: {
-        wallet: { select: { id: true, name: true, type: true } },
+        wallet: { select: { id: true, name: true, type: true, isFamilyShared: true } },
         category: { select: { id: true, name: true, kind: true, isSystem: true } },
+        user: { select: { id: true, displayName: true, role: true } },
+        receipt: { select: { id: true, mimeType: true } },
       },
     });
     if (!txn) {
       throw new AppError(404, 'NOT_FOUND', 'Transaksi tidak ditemukan.');
     }
-    return { transaction: serializeTransaction(txn) };
+    return { transaction: serializeTransaction(txn, current.id) };
   });
 
   app.post('/transactions', { preHandler: [requireAuthCompleted] }, async (request, reply) => {
@@ -290,6 +348,7 @@ export async function transactionRoutes(app: FastifyInstance) {
         include: {
           wallet: { select: { id: true, name: true, type: true } },
           category: { select: { id: true, name: true, kind: true, isSystem: true } },
+          receipt: { select: { id: true, mimeType: true } },
         },
       });
       if (existingByClientId) {
@@ -301,7 +360,7 @@ export async function transactionRoutes(app: FastifyInstance) {
     }
 
     const householdId = request.user!.householdId;
-    const [wallet, category] = await Promise.all([
+    const [wallet, category, verifiedReceipt] = await Promise.all([
       prisma.wallet.findFirst({
         where: {
           id: body.walletId,
@@ -312,6 +371,9 @@ export async function transactionRoutes(app: FastifyInstance) {
       prisma.category.findFirst({
         where: { id: body.categoryId, userId, isArchived: false, isSystem: false },
       }),
+      body.receiptId
+        ? prisma.receipt.findFirst({ where: { id: body.receiptId, userId } })
+        : Promise.resolve(null),
     ]);
 
     if (!wallet) {
@@ -324,6 +386,9 @@ export async function transactionRoutes(app: FastifyInstance) {
         'Kategori tidak valid untuk jenis transaksi yang dipilih.'
       );
     }
+    if (body.receiptId && !verifiedReceipt) {
+      throw new AppError(400, 'INVALID_RECEIPT', 'Lampiran bukti transaksi tidak ditemukan.');
+    }
 
     const created = await prisma.transaction.create({
       data: {
@@ -335,14 +400,19 @@ export async function transactionRoutes(app: FastifyInstance) {
         occurredOn: parseDateOnly(body.occurredOn),
         note: body.note,
         clientId: body.clientId,
+        receiptId: verifiedReceipt?.id ?? null,
+        visibleToFamily:
+          request.user!.role === UserRole.admin ? Boolean(body.visibleToFamily) : false,
       },
       include: {
         wallet: { select: { id: true, name: true, type: true } },
         category: { select: { id: true, name: true, kind: true, isSystem: true } },
+        user: { select: { id: true, displayName: true, role: true } },
+        receipt: { select: { id: true, mimeType: true } },
       },
     });
 
-    return reply.status(201).send({ transaction: serializeTransaction(created) });
+    return reply.status(201).send({ transaction: serializeTransaction(created, userId) });
   });
 
   app.patch('/transactions/:id', { preHandler: [requireAuthCompleted] }, async (request) => {
@@ -369,7 +439,7 @@ export async function transactionRoutes(app: FastifyInstance) {
     const nextCategoryId = body.categoryId ?? existing.categoryId;
 
     const householdId = request.user!.householdId;
-    const [wallet, category] = await Promise.all([
+    const [wallet, category, verifiedReceipt] = await Promise.all([
       prisma.wallet.findFirst({
         where: {
           id: nextWalletId,
@@ -377,6 +447,9 @@ export async function transactionRoutes(app: FastifyInstance) {
         },
       }),
       prisma.category.findFirst({ where: { id: nextCategoryId, userId, isSystem: false } }),
+      body.receiptId
+        ? prisma.receipt.findFirst({ where: { id: body.receiptId, userId } })
+        : Promise.resolve(null),
     ]);
 
     if (!wallet) {
@@ -384,6 +457,9 @@ export async function transactionRoutes(app: FastifyInstance) {
     }
     if (!category || category.kind !== nextKind) {
       throw new AppError(400, 'INVALID_CATEGORY', 'Kategori tidak sesuai dengan jenis transaksi.');
+    }
+    if (body.receiptId && !verifiedReceipt) {
+      throw new AppError(400, 'INVALID_RECEIPT', 'Lampiran bukti transaksi tidak ditemukan.');
     }
 
     const updated = await prisma.transaction.update({
@@ -395,14 +471,100 @@ export async function transactionRoutes(app: FastifyInstance) {
         ...(body.amount !== undefined ? { amount: BigInt(body.amount) } : {}),
         ...(body.occurredOn !== undefined ? { occurredOn: parseDateOnly(body.occurredOn) } : {}),
         ...(body.note !== undefined ? { note: body.note } : {}),
+        ...(body.receiptId !== undefined ? { receiptId: body.receiptId } : {}),
+        ...(request.user!.role === UserRole.admin && body.visibleToFamily !== undefined
+          ? { visibleToFamily: body.visibleToFamily }
+          : {}),
       },
       include: {
         wallet: { select: { id: true, name: true, type: true } },
         category: { select: { id: true, name: true, kind: true, isSystem: true } },
+        user: { select: { id: true, displayName: true, role: true } },
+        receipt: { select: { id: true, mimeType: true } },
       },
     });
 
-    return { transaction: serializeTransaction(updated) };
+    return { transaction: serializeTransaction(updated, userId) };
+  });
+
+  // Admin-only 1-tap toggle: choose whether family members can see this specific Admin transaction
+  app.patch('/transactions/:id/visibility', { preHandler: [requireAuthCompleted] }, async (request) => {
+    const { id } = z.object({ id: z.string().min(1) }).parse(request.params);
+    const body = z.object({ visibleToFamily: z.boolean() }).parse(request.body);
+    const current = request.user!;
+
+    if (current.role !== UserRole.admin) {
+      throw new AppError(
+        403,
+        'FORBIDDEN',
+        'Hanya Admin Keluarga yang dapat mengatur visibilitas transaksi terhadap anggota.'
+      );
+    }
+
+    const existing = await prisma.transaction.findFirst({
+      where: { id, userId: current.id, deletedAt: null },
+    });
+    if (!existing) {
+      throw new AppError(404, 'NOT_FOUND', 'Transaksi tidak ditemukan.');
+    }
+
+    const updated = await prisma.transaction.update({
+      where: { id: existing.id },
+      data: { visibleToFamily: body.visibleToFamily },
+      include: {
+        wallet: { select: { id: true, name: true, type: true, isFamilyShared: true } },
+        category: { select: { id: true, name: true, kind: true, isSystem: true } },
+        user: { select: { id: true, displayName: true, role: true } },
+        receipt: { select: { id: true, mimeType: true } },
+      },
+    });
+
+    return { transaction: serializeTransaction(updated, current.id) };
+  });
+
+  // Attach or replace optional proof/invoice on ANY transaction (including transfers & adjustments)
+  app.patch('/transactions/:id/receipt', { preHandler: [requireAuthCompleted] }, async (request) => {
+    const { id } = z.object({ id: z.string().min(1) }).parse(request.params);
+    const body = z.object({ receiptId: z.string().min(1).nullable() }).parse(request.body);
+    const userId = request.user!.id;
+
+    const existing = await prisma.transaction.findFirst({
+      where: { id, userId, deletedAt: null },
+    });
+    if (!existing) {
+      throw new AppError(404, 'NOT_FOUND', 'Transaksi tidak ditemukan.');
+    }
+
+    if (body.receiptId) {
+      const receipt = await prisma.receipt.findFirst({ where: { id: body.receiptId, userId } });
+      if (!receipt) {
+        throw new AppError(400, 'INVALID_RECEIPT', 'Lampiran bukti transaksi tidak ditemukan.');
+      }
+    }
+
+    if (existing.transferPairId) {
+      await prisma.transaction.updateMany({
+        where: { transferPairId: existing.transferPairId, deletedAt: null },
+        data: { receiptId: body.receiptId },
+      });
+    } else {
+      await prisma.transaction.update({
+        where: { id: existing.id },
+        data: { receiptId: body.receiptId },
+      });
+    }
+
+    const refreshed = await prisma.transaction.findUniqueOrThrow({
+      where: { id: existing.id },
+      include: {
+        wallet: { select: { id: true, name: true, type: true, isFamilyShared: true } },
+        category: { select: { id: true, name: true, kind: true, isSystem: true } },
+        user: { select: { id: true, displayName: true, role: true } },
+        receipt: { select: { id: true, mimeType: true } },
+      },
+    });
+
+    return { transaction: serializeTransaction(refreshed, userId) };
   });
 
   app.delete('/transactions/:id', { preHandler: [requireAuthCompleted] }, async (request) => {
@@ -464,6 +626,7 @@ export async function transactionRoutes(app: FastifyInstance) {
       include: {
         wallet: { select: { id: true, name: true, type: true } },
         category: { select: { id: true, name: true, kind: true, isSystem: true } },
+        receipt: { select: { id: true, mimeType: true } },
       },
     });
 
@@ -480,21 +643,31 @@ export async function transactionRoutes(app: FastifyInstance) {
         adminFee: z.number().int().min(0).default(0),
         occurredOn: z.string().regex(dateRegex, 'Format tanggal harus YYYY-MM-DD.'),
         note: z.string().trim().max(250).optional().default(''),
+        receiptId: z.string().min(1).nullable().optional(),
+        visibleToFamily: z.boolean().optional().default(false),
       })
       .parse(request.body);
 
     const userId = request.user!.id;
+    const isVisibleToFamily =
+      request.user!.role === UserRole.admin ? Boolean(body.visibleToFamily) : false;
     if (body.fromWalletId === body.toWalletId) {
       throw new AppError(400, 'SAME_WALLET', 'Dompet asal dan dompet tujuan harus berbeda.');
     }
 
-    const [fromWallet, toWallet] = await Promise.all([
+    const [fromWallet, toWallet, verifiedReceipt] = await Promise.all([
       prisma.wallet.findFirst({ where: { id: body.fromWalletId, userId, isArchived: false } }),
       prisma.wallet.findFirst({ where: { id: body.toWalletId, userId, isArchived: false } }),
+      body.receiptId
+        ? prisma.receipt.findFirst({ where: { id: body.receiptId, userId } })
+        : Promise.resolve(null),
     ]);
 
     if (!fromWallet || !toWallet) {
       throw new AppError(400, 'INVALID_WALLET', 'Dompet asal atau tujuan tidak ditemukan.');
+    }
+    if (body.receiptId && !verifiedReceipt) {
+      throw new AppError(400, 'INVALID_RECEIPT', 'Lampiran bukti transfer tidak ditemukan.');
     }
 
     const occurredOn = parseDateOnly(body.occurredOn);
@@ -531,6 +704,8 @@ export async function transactionRoutes(app: FastifyInstance) {
           occurredOn,
           note: noteOut,
           transferPairId,
+          receiptId: verifiedReceipt?.id ?? null,
+          visibleToFamily: isVisibleToFamily,
         },
       });
 
@@ -544,6 +719,8 @@ export async function transactionRoutes(app: FastifyInstance) {
           occurredOn,
           note: noteIn,
           transferPairId,
+          receiptId: verifiedReceipt?.id ?? null,
+          visibleToFamily: isVisibleToFamily,
         },
       });
 
@@ -595,12 +772,16 @@ export async function transactionRoutes(app: FastifyInstance) {
         adminFee: z.number().int().min(0).default(0),
         occurredOn: z.string().regex(dateRegex, 'Format tanggal harus YYYY-MM-DD.'),
         note: z.string().trim().max(250).optional().default(''),
+        receiptId: z.string().min(1).nullable().optional(),
+        visibleToFamily: z.boolean().optional().default(false),
       })
       .parse(request.body);
 
     const sender = request.user!;
+    const isVisibleToFamily =
+      sender.role === UserRole.admin ? Boolean(body.visibleToFamily) : false;
 
-    const [fromWallet, toWallet] = await Promise.all([
+    const [fromWallet, toWallet, verifiedReceipt] = await Promise.all([
       prisma.wallet.findFirst({
         where: { id: body.fromWalletId, userId: sender.id, isArchived: false },
       }),
@@ -615,6 +796,9 @@ export async function transactionRoutes(app: FastifyInstance) {
           user: { select: { id: true, displayName: true } },
         },
       }),
+      body.receiptId
+        ? prisma.receipt.findFirst({ where: { id: body.receiptId, userId: sender.id } })
+        : Promise.resolve(null),
     ]);
 
     if (!fromWallet) {
@@ -622,6 +806,9 @@ export async function transactionRoutes(app: FastifyInstance) {
     }
     if (!toWallet) {
       throw new AppError(400, 'INVALID_RECIPIENT_WALLET', 'Rekening / dompet tujuan anggota tidak ditemukan.');
+    }
+    if (body.receiptId && !verifiedReceipt) {
+      throw new AppError(400, 'INVALID_RECEIPT', 'Lampiran bukti transfer tidak ditemukan.');
     }
 
     const recipient = toWallet.user;
@@ -686,6 +873,8 @@ export async function transactionRoutes(app: FastifyInstance) {
           occurredOn,
           note: noteOut,
           transferPairId,
+          receiptId: verifiedReceipt?.id ?? null,
+          visibleToFamily: isVisibleToFamily,
         },
       });
 
@@ -699,6 +888,7 @@ export async function transactionRoutes(app: FastifyInstance) {
           occurredOn,
           note: noteIn,
           transferPairId,
+          receiptId: verifiedReceipt?.id ?? null,
         },
       });
 

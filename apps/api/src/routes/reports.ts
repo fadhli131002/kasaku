@@ -1,7 +1,8 @@
 import { FastifyInstance } from 'fastify';
-import { TransactionKind } from '@prisma/client';
+import { TransactionKind, UserRole } from '@prisma/client';
 import { z } from 'zod';
 import { bigIntToNumber } from '../lib/balance.js';
+import { AppError } from '../lib/errors.js';
 import {
   formatDateOnly,
   getCurrentPeriodRange,
@@ -346,34 +347,103 @@ export async function buildMonthlyReportData(user: {
   };
 }
 
+export interface ReportTargetUser {
+  id: string;
+  username: string;
+  displayName: string;
+  periodStartDay: number;
+  budgetWarningThreshold: number;
+  isSelf: boolean;
+}
+
+export async function resolveReportTargetUser(
+  current: {
+    id: string;
+    username: string;
+    displayName: string;
+    role: UserRole;
+    householdId: string;
+    periodStartDay: number;
+    budgetWarningThreshold: number;
+  },
+  memberId?: string
+): Promise<ReportTargetUser> {
+  if (!memberId || memberId === current.id) {
+    return {
+      id: current.id,
+      username: current.username,
+      displayName: current.displayName,
+      periodStartDay: current.periodStartDay,
+      budgetWarningThreshold: current.budgetWarningThreshold,
+      isSelf: true,
+    };
+  }
+
+  if (current.role !== UserRole.admin) {
+    throw new AppError(
+      403,
+      'FORBIDDEN',
+      'Hanya Admin Keluarga yang dapat membuka laporan bulanan milik anggota lain.'
+    );
+  }
+
+  const target = await prisma.user.findFirst({
+    where: { id: memberId, householdId: current.householdId },
+    select: {
+      id: true,
+      username: true,
+      displayName: true,
+      periodStartDay: true,
+      budgetWarningThreshold: true,
+    },
+  });
+
+  if (!target) {
+    throw new AppError(404, 'NOT_FOUND', 'Anggota keluarga tidak ditemukan.');
+  }
+
+  return { ...target, isSelf: false };
+}
+
 export async function reportRoutes(app: FastifyInstance) {
   app.get('/reports/monthly', { preHandler: [requireAuthCompleted] }, async (request) => {
     const query = z
       .object({
         month: z.string().regex(monthRegex).optional(),
+        memberId: z.string().min(1).optional(),
       })
       .parse(request.query);
 
-    const user = request.user!;
-    const monthKey = query.month ?? getCurrentPeriodRange(user.periodStartDay).monthKey;
-    const report = await buildMonthlyReportData(user, monthKey);
+    const target = await resolveReportTargetUser(request.user!, query.memberId);
+    const monthKey = query.month ?? getCurrentPeriodRange(target.periodStartDay).monthKey;
+    const report = await buildMonthlyReportData(target, monthKey);
     const { transactionsForCsv: _omit, ...publicReport } = report;
-    return publicReport;
+    return {
+      ...publicReport,
+      owner: {
+        id: target.id,
+        username: target.username,
+        displayName: target.displayName,
+        isSelf: target.isSelf,
+      },
+    };
   });
 
   app.get('/reports/monthly/csv', { preHandler: [requireAuthCompleted] }, async (request, reply) => {
     const query = z
       .object({
         month: z.string().regex(monthRegex).optional(),
+        memberId: z.string().min(1).optional(),
       })
       .parse(request.query);
 
-    const user = request.user!;
-    const monthKey = query.month ?? getCurrentPeriodRange(user.periodStartDay).monthKey;
-    const report = await buildMonthlyReportData(user, monthKey);
+    const target = await resolveReportTargetUser(request.user!, query.memberId);
+    const monthKey = query.month ?? getCurrentPeriodRange(target.periodStartDay).monthKey;
+    const report = await buildMonthlyReportData(target, monthKey);
 
     const lines: string[] = [];
     lines.push('RINGKASAN LAPORAN BULANAN');
+    lines.push(`Akun,${escapeCsvCell(`${target.displayName} (@${target.username})`)}`);
     lines.push(`Bulan,${escapeCsvCell(report.month)}`);
     lines.push(`Periode,${escapeCsvCell(`${report.period.startDate} s.d. ${report.period.endDate}`)}`);
     lines.push(`Total Pemasukan,${report.summary.totalIncome}`);
@@ -414,10 +484,11 @@ export async function reportRoutes(app: FastifyInstance) {
     }
 
     const csvContent = '\uFEFF' + lines.join('\r\n');
+    const fileSuffix = target.isSelf ? report.month : `${target.username}-${report.month}`;
     reply.header('Content-Type', 'text/csv; charset=utf-8');
     reply.header(
       'Content-Disposition',
-      `attachment; filename="laporan-keuangan-${report.month}.csv"`
+      `attachment; filename="laporan-keuangan-${fileSuffix}.csv"`
     );
     return reply.send(csvContent);
   });

@@ -35,6 +35,7 @@ const addPaymentSchema = z.object({
   paidOn: z.string().regex(dateRegex).optional(),
   linkWalletTransaction: z.boolean().default(false),
   walletId: z.string().min(1).optional(),
+  receiptId: z.string().min(1).nullable().optional(),
 });
 
 export async function debtRoutes(app: FastifyInstance) {
@@ -197,6 +198,15 @@ export async function debtRoutes(app: FastifyInstance) {
     const paidOnStr = body.paidOn ?? getTodayWibString();
     const paidOn = parseDateOnly(paidOnStr);
 
+    let verifiedReceiptId: string | null = null;
+    if (body.receiptId) {
+      const receipt = await prisma.receipt.findFirst({ where: { id: body.receiptId, userId } });
+      if (!receipt) {
+        throw new AppError(400, 'INVALID_RECEIPT', 'Lampiran bukti pembayaran tidak ditemukan.');
+      }
+      verifiedReceiptId = receipt.id;
+    }
+
     if (body.linkWalletTransaction) {
       if (!body.walletId) {
         throw new AppError(400, 'WALLET_REQUIRED', 'Pilih dompet untuk mencatat transaksi pembayaran.');
@@ -250,6 +260,7 @@ export async function debtRoutes(app: FastifyInstance) {
               ? `Bayar utang ke ${debt.counterparty}`
               : `Terima piutang dari ${debt.counterparty}`,
             debtPaymentId: payment.id,
+            receiptId: verifiedReceiptId,
           },
         });
       }

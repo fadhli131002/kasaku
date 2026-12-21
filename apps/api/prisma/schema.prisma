@@ -184,6 +184,7 @@ model Transaction {
   occurredOn         DateTime        @map("occurred_on") @db.Date
   note               String          @default("")
   isAdjustment       Boolean         @default(false) @map("is_adjustment")
+  visibleToFamily    Boolean         @default(false) @map("visible_to_family")
   transferPairId     String?         @map("transfer_pair_id")
   clientId           String?         @map("client_id")
   receiptId          String?         @map("receipt_id")

@@ -22,9 +22,10 @@ import { useToast } from '../contexts/ToastContext';
 import { BottomSheet } from './BottomSheet';
 import { DatePicker } from './DatePicker';
 import { SegmentedControl } from './MotionPrimitives';
+import { ReceiptAttachmentField, uploadReceiptAttachment } from './ReceiptAttachment';
 import { RupiahInput } from './RupiahInput';
 import { SelectField } from './SelectField';
-import { BookmarkIcon, CameraIcon, DeleteKeyIcon, LayersIcon, WifiOffIcon } from './icons';
+import { BookmarkIcon, CameraIcon, DeleteKeyIcon, EyeIcon, LayersIcon, LockIcon, WifiOffIcon } from './icons';
 
 interface QuickAddSheetProps {
   open: boolean;
@@ -55,6 +56,9 @@ export function QuickAddSheet({
   const [adminFeeStr, setAdminFeeStr] = useState('0');
   const [occurredOn, setOccurredOn] = useState(getTodayWib());
   const [note, setNote] = useState('');
+  const [attachmentFile, setAttachmentFile] = useState<File | null>(null);
+  const [removeExistingReceipt, setRemoveExistingReceipt] = useState(false);
+  const [visibleToFamily, setVisibleToFamily] = useState(false);
   const [saveAsTemplate, setSaveAsTemplate] = useState(false);
   const [templateName, setTemplateName] = useState('');
   const [suggestedCategoryId, setSuggestedCategoryId] = useState<string | null>(null);
@@ -129,6 +133,8 @@ export function QuickAddSheet({
     if (!open) return;
     setErrorMsg(null);
     setSuggestedCategoryId(null);
+    setAttachmentFile(null);
+    setRemoveExistingReceipt(false);
     setSaveAsTemplate(false);
     setTemplateName('');
 
@@ -139,6 +145,7 @@ export function QuickAddSheet({
       setWalletId(editingTransaction.walletId);
       setOccurredOn(editingTransaction.occurredOn);
       setNote(editingTransaction.note);
+      setVisibleToFamily(Boolean(editingTransaction.visibleToFamily));
     } else {
       setKind(initialKind);
       setAmountStr('');
@@ -146,6 +153,7 @@ export function QuickAddSheet({
       setAdminFeeStr('0');
       setOccurredOn(getTodayWib());
       setNote('');
+      setVisibleToFamily(false);
       if (summaryData?.defaultWalletId) {
         setWalletId(summaryData.defaultWalletId);
       }
@@ -278,6 +286,17 @@ export function QuickAddSheet({
       }
       if (!walletId) throw new Error('Pilih dompet terlebih dahulu.');
 
+      let uploadedReceiptId: string | undefined;
+      if (attachmentFile) {
+        if (!navigator.onLine) {
+          throw new Error(
+            'Lampiran bukti/invoice hanya bisa diunggah saat online. Hapus lampiran jika ingin menyimpan offline.'
+          );
+        }
+        const uploaded = await uploadReceiptAttachment(attachmentFile);
+        uploadedReceiptId = uploaded.id;
+      }
+
       if (kind === 'transfer') {
         if (!toWalletId) throw new Error('Pilih dompet tujuan transfer.');
         const adminFee = Math.max(0, Math.trunc(Number(adminFeeStr.replace(/[^\d]/g, '') || '0')));
@@ -292,6 +311,8 @@ export function QuickAddSheet({
               adminFee,
               occurredOn,
               note,
+              ...(uploadedReceiptId ? { receiptId: uploadedReceiptId } : {}),
+              ...(user?.role === 'admin' ? { visibleToFamily } : {}),
             }),
           });
         } else {
@@ -307,6 +328,8 @@ export function QuickAddSheet({
               adminFee,
               occurredOn,
               note,
+              ...(uploadedReceiptId ? { receiptId: uploadedReceiptId } : {}),
+              ...(user?.role === 'admin' ? { visibleToFamily } : {}),
             }),
           });
         }
@@ -333,6 +356,12 @@ export function QuickAddSheet({
               walletId,
               categoryId,
               note,
+              ...(uploadedReceiptId
+                ? { receiptId: uploadedReceiptId }
+                : removeExistingReceipt
+                  ? { receiptId: null }
+                  : {}),
+              ...(user?.role === 'admin' ? { visibleToFamily } : {}),
             }),
           }
         );
@@ -387,6 +416,8 @@ export function QuickAddSheet({
             categoryId,
             note,
             clientId,
+            ...(uploadedReceiptId ? { receiptId: uploadedReceiptId } : {}),
+            ...(user?.role === 'admin' ? { visibleToFamily } : {}),
           }),
         });
 
@@ -853,6 +884,70 @@ export function QuickAddSheet({
             className="input-field"
           />
         </div>
+
+        {/* Optional Receipt / Invoice Attachment */}
+        {isOnline && (
+          <ReceiptAttachmentField
+            file={attachmentFile}
+            onFileChange={(f) => {
+              setAttachmentFile(f);
+              if (f) setRemoveExistingReceipt(false);
+            }}
+            existingReceiptId={removeExistingReceipt ? null : editingTransaction?.receiptId ?? null}
+            existingMimeType={removeExistingReceipt ? null : editingTransaction?.receiptMimeType ?? null}
+            onRemoveExisting={() => setRemoveExistingReceipt(true)}
+            disabled={saveMutation.isPending}
+          />
+        )}
+
+        {/* Admin per-transaction visibility option */}
+        {user?.role === 'admin' && (
+          <div
+            className="flex items-center justify-between gap-3 rounded-2xl p-3.5"
+            style={{
+              backgroundColor: 'var(--bg-secondary)',
+              border: '1px solid var(--border-hairline)',
+            }}
+          >
+            <div className="flex min-w-0 items-start gap-2.5">
+              <span
+                className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl"
+                style={{
+                  backgroundColor: visibleToFamily ? 'var(--accent-soft)' : 'var(--bg-surface-solid)',
+                  color: visibleToFamily ? 'var(--accent)' : 'var(--text-secondary)',
+                }}
+              >
+                {visibleToFamily ? <EyeIcon size={16} /> : <LockIcon size={16} />}
+              </span>
+              <div className="min-w-0">
+                <p className="text-xs font-semibold">Keluarga boleh lihat transaksi ini</p>
+                <p className="mt-0.5 text-[11px] leading-snug" style={{ color: 'var(--text-secondary)' }}>
+                  {visibleToFamily
+                    ? 'Tampil di halaman Transaksi anggota keluarga (hanya lihat).'
+                    : 'Pribadi. Hanya terlihat oleh Admin.'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={visibleToFamily}
+              aria-label="Keluarga boleh lihat transaksi ini"
+              onClick={() => setVisibleToFamily((v) => !v)}
+              className="relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors"
+              style={{
+                backgroundColor: visibleToFamily ? 'var(--accent)' : 'var(--bg-surface-solid)',
+                border: '1px solid var(--border-strong)',
+              }}
+            >
+              <span
+                className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                  visibleToFamily ? 'translate-x-6' : 'translate-x-1'
+                }`}
+              />
+            </button>
+          </div>
+        )}
 
         {!editingTransaction && isOnline && kind !== 'transfer' && (
           <div className="space-y-2 pt-1">

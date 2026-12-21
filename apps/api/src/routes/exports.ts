@@ -7,7 +7,7 @@ import { generateMonthlyReportPdf } from '../lib/monthlyReportPdf.js';
 import { formatDateOnly, getCurrentPeriodRange } from '../lib/period.js';
 import { prisma } from '../lib/prisma.js';
 import { requireAuthCompleted } from '../plugins/auth.js';
-import { buildMonthlyReportData } from './reports.js';
+import { buildMonthlyReportData, resolveReportTargetUser } from './reports.js';
 
 function escapeCsvCell(value: string | number): string {
   const str = String(value ?? '');
@@ -105,27 +105,29 @@ export async function exportRoutes(app: FastifyInstance) {
     return reply.send('\uFEFF' + lines.join('\r\n'));
   });
 
-  // FR-RPT-04 (Fase 2): Executive Printable Monthly Report PDF
+  // FR-RPT-04 (Fase 2): Executive Printable Monthly Report PDF (strictly isolated per account)
   app.get('/reports/monthly/pdf', { preHandler: [requireAuthCompleted] }, async (request, reply) => {
     const query = z
       .object({
         month: z.string().regex(/^\d{4}-\d{2}$/).optional(),
+        memberId: z.string().min(1).optional(),
       })
       .parse(request.query);
 
-    const user = request.user!;
-    const monthKey = query.month ?? getCurrentPeriodRange(user.periodStartDay).monthKey;
-    const report = await buildMonthlyReportData(user, monthKey);
+    const target = await resolveReportTargetUser(request.user!, query.memberId);
+    const monthKey = query.month ?? getCurrentPeriodRange(target.periodStartDay).monthKey;
+    const report = await buildMonthlyReportData(target, monthKey);
 
     const pdfBuffer = await generateMonthlyReportPdf({
-      user: { displayName: user.displayName, username: user.username },
+      user: { displayName: target.displayName, username: target.username },
       report,
     });
 
+    const fileSuffix = target.isSelf ? report.month : `${target.username}-${report.month}`;
     reply.header('Content-Type', 'application/pdf');
     reply.header(
       'Content-Disposition',
-      `attachment; filename="laporan-bulanan-${report.month}.pdf"`
+      `attachment; filename="laporan-bulanan-${fileSuffix}.pdf"`
     );
     return reply.send(pdfBuffer);
   });

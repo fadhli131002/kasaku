@@ -24,6 +24,8 @@ import {
   CameraIcon,
   CheckedIcon,
   ClockIcon,
+  EyeIcon,
+  LockIcon,
   RefreshIcon,
   ShieldCheckIcon,
   TriangleAlertIcon,
@@ -55,6 +57,7 @@ export function ScanReceiptPage() {
   const [walletId, setWalletId] = useState('');
   const [categoryId, setCategoryId] = useState('');
   const [note, setNote] = useState('');
+  const [visibleToFamily, setVisibleToFamily] = useState(false);
   const [needsManualKind, setNeedsManualKind] = useState(false);
   const [confirmError, setConfirmError] = useState<string | null>(null);
 
@@ -86,6 +89,7 @@ export function ScanReceiptPage() {
   const populateReviewForm = (receipt: ReceiptRecord) => {
     setActiveReceipt(receipt);
     setConfirmError(null);
+    setVisibleToFamily(false);
     const ext = receipt.extracted;
     if (!ext) {
       setKind('expense');
@@ -200,6 +204,7 @@ export function ScanReceiptPage() {
           walletId,
           categoryId,
           note: note.trim(),
+          ...(user?.role === 'admin' ? { visibleToFamily } : {}),
         }),
       });
     },
@@ -483,6 +488,60 @@ export function ScanReceiptPage() {
                   style={lowMerchant ? { borderColor: 'var(--warning)' } : undefined}
                 />
               </div>
+
+              {user?.role === 'admin' && (
+                <div
+                  className="flex items-center justify-between gap-3 rounded-2xl p-3.5"
+                  style={{
+                    backgroundColor: 'var(--bg-secondary)',
+                    border: '1px solid var(--border-hairline)',
+                  }}
+                >
+                  <div className="flex min-w-0 items-start gap-2.5">
+                    <span
+                      className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl"
+                      style={{
+                        backgroundColor: visibleToFamily
+                          ? 'var(--accent-soft)'
+                          : 'var(--bg-surface-solid)',
+                        color: visibleToFamily ? 'var(--accent)' : 'var(--text-secondary)',
+                      }}
+                    >
+                      {visibleToFamily ? <EyeIcon size={16} /> : <LockIcon size={16} />}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold">Keluarga boleh lihat transaksi ini</p>
+                      <p
+                        className="mt-0.5 text-[11px] leading-snug"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        {visibleToFamily
+                          ? 'Tampil di halaman Transaksi anggota keluarga (hanya lihat).'
+                          : 'Pribadi. Hanya terlihat oleh Admin.'}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={visibleToFamily}
+                    onClick={() => setVisibleToFamily((v) => !v)}
+                    className="relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors"
+                    style={{
+                      backgroundColor: visibleToFamily
+                        ? 'var(--accent)'
+                        : 'var(--bg-surface-solid)',
+                      border: '1px solid var(--border-strong)',
+                    }}
+                  >
+                    <span
+                      className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                        visibleToFamily ? 'translate-x-6' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Extracted line items preview */}

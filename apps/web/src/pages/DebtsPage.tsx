@@ -5,6 +5,7 @@ import { formatRupiah, formatShortDate, getTodayWib } from '../lib/format';
 import { useToast } from '../contexts/ToastContext';
 import { BottomSheet } from '../components/BottomSheet';
 import { DatePicker } from '../components/DatePicker';
+import { ReceiptAttachmentField, uploadReceiptAttachment } from '../components/ReceiptAttachment';
 import { RupiahInput } from '../components/RupiahInput';
 import { SelectField } from '../components/SelectField';
 import { EmptyState, ErrorState, LoadingState } from '../components/EmptyState';
@@ -43,6 +44,7 @@ export function DebtsPage() {
   const [payDate, setPayDate] = useState(getTodayWib());
   const [linkWallet, setLinkWallet] = useState(true);
   const [payWalletId, setPayWalletId] = useState('');
+  const [payProofFile, setPayProofFile] = useState<File | null>(null);
   const [payError, setPayError] = useState<string | null>(null);
 
   // Detail sheet
@@ -93,6 +95,7 @@ export function DebtsPage() {
     setPayDate(getTodayWib());
     setLinkWallet(true);
     setPayWalletId(activeWallets[0]?.id ?? '');
+    setPayProofFile(null);
     setPayError(null);
   };
 
@@ -101,6 +104,13 @@ export function DebtsPage() {
       const p = Math.trunc(Number(principal.replace(/[^\d]/g, '') || '0'));
       if (!counterparty.trim()) throw new Error('Nama pihak wajib diisi.');
       if (p <= 0) throw new Error('Nominal pokok harus lebih dari Rp 0.');
+      if (dueDate && startDate && dueDate < startDate) {
+        throw new Error(
+          direction === 'payable'
+            ? 'Tanggal akhir tidak boleh sebelum tanggal mulai.'
+            : 'Tanggal jatuh tempo tidak boleh sebelum tanggal mulai.'
+        );
+      }
 
       const inst = monthlyInstallment.trim()
         ? Math.trunc(Number(monthlyInstallment.replace(/[^\d]/g, '')))
@@ -140,6 +150,11 @@ export function DebtsPage() {
       if (!payDebt) return;
       const amt = Math.trunc(Number(payAmount.replace(/[^\d]/g, '') || '0'));
       if (amt <= 0) throw new Error('Nominal pembayaran harus lebih dari Rp 0.');
+      let uploadedReceiptId: string | undefined;
+      if (linkWallet && payProofFile) {
+        const uploaded = await uploadReceiptAttachment(payProofFile);
+        uploadedReceiptId = uploaded.id;
+      }
       return apiRequest<{ status: string }>(`/debts/${payDebt.id}/payments`, {
         method: 'POST',
         body: JSON.stringify({
@@ -147,6 +162,7 @@ export function DebtsPage() {
           paidOn: payDate,
           linkWalletTransaction: linkWallet,
           walletId: linkWallet ? payWalletId : undefined,
+          ...(uploadedReceiptId ? { receiptId: uploadedReceiptId } : {}),
         }),
       });
     },
@@ -191,7 +207,7 @@ export function DebtsPage() {
     <div className="pb-6">
       <PageHeader
         title="Utang & Piutang"
-        subtitle="Catat kewajiban, tagihan, riwayat cicilan, dan jatuh tempo."
+        subtitle="Catat kewajiban, tagihan, riwayat cicilan, dan batas waktunya."
         backTo="/lainnya"
         action={
           <button
@@ -237,11 +253,11 @@ export function DebtsPage() {
 
             <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-white/10 pt-3.5 text-xs text-white/75">
               <span>
-                Jatuh tempo 30 hari ke depan:{' '}
+                Berakhir / jatuh tempo 30 hari ke depan:{' '}
                 <strong className="text-white">{summary.dueSoonCount}</strong>
               </span>
               <span>
-                Terlambat:{' '}
+                Lewat batas:{' '}
                 <strong style={{ color: summary.overdueCount > 0 ? '#FF6961' : '#FFFFFF' }}>
                   {summary.overdueCount}
                 </strong>
@@ -280,7 +296,7 @@ export function DebtsPage() {
             <EmptyState
               icon={<HandHeartIcon size={24} />}
               title="Belum ada catatan aktif"
-              description="Catat utang atau piutang agar sisa tagihan dan jatuh tempo selalu terpantau."
+              description="Catat utang atau piutang agar sisa tagihan dan tanggal pelunasan selalu terpantau."
               actionLabel="Tambah Catatan"
               onAction={() => openCreate(directionFilter === 'receivable' ? 'receivable' : 'payable')}
             />
@@ -324,7 +340,7 @@ export function DebtsPage() {
                                 className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
                                 style={{ backgroundColor: 'var(--expense-soft)', color: 'var(--expense)' }}
                               >
-                                Terlambat
+                                {isPayable ? 'Lewat Tanggal Akhir' : 'Terlambat'}
                               </span>
                             )}
                             {d.isDueSoon && !d.isOverdue && (
@@ -332,7 +348,7 @@ export function DebtsPage() {
                                 className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
                                 style={{ backgroundColor: 'var(--warning-soft)', color: 'var(--warning)' }}
                               >
-                                Segera Jatuh Tempo
+                                {isPayable ? 'Segera Berakhir' : 'Segera Jatuh Tempo'}
                               </span>
                             )}
                           </div>
@@ -343,7 +359,13 @@ export function DebtsPage() {
                             </span>
                           </p>
                           <p className="mt-0.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
-                            {d.dueDate ? `Jatuh tempo: ${formatShortDate(d.dueDate)}` : 'Tanpa jatuh tempo'}
+                            {isPayable
+                              ? `Mulai ${formatShortDate(d.startDate)} · ${
+                                  d.dueDate ? `Akhir ${formatShortDate(d.dueDate)}` : 'Tanpa tanggal akhir'
+                                }`
+                              : d.dueDate
+                                ? `Jatuh tempo: ${formatShortDate(d.dueDate)}`
+                                : 'Tanpa jatuh tempo'}
                             {d.monthlyInstallment ? ` · Cicilan ${formatRupiah(d.monthlyInstallment)}/bln` : ''}
                             {d.interestRate !== null ? ` · Info bunga ${d.interestRate}%` : ''}
                           </p>
@@ -482,14 +504,16 @@ export function DebtsPage() {
             </div>
             <div>
               <label htmlFor="d-due" className="mb-1 block text-sm font-medium">
-                Tanggal Jatuh Tempo (opsional)
+                {direction === 'payable'
+                  ? 'Tanggal Akhir (opsional)'
+                  : 'Tanggal Jatuh Tempo (opsional)'}
               </label>
               <DatePicker
                 id="d-due"
                 value={dueDate}
                 onChange={setDueDate}
                 allowClear
-                placeholder="Pilih jatuh tempo"
+                placeholder={direction === 'payable' ? 'Pilih tanggal akhir' : 'Pilih jatuh tempo'}
               />
             </div>
           </div>
@@ -598,23 +622,31 @@ export function DebtsPage() {
             </label>
 
             {linkWallet && (
-              <div>
-                <label htmlFor="p-wallet" className="mb-1 block text-sm font-medium">
-                  Dompet
-                </label>
-                <SelectField
-                  id="p-wallet"
-                  label="Dompet"
-                  value={payWalletId}
-                  onChange={setPayWalletId}
-                  placeholder="Pilih dompet"
-                  options={activeWallets.map((w) => ({
-                    value: w.id,
-                    label: w.name,
-                    meta: formatRupiah(w.balance),
-                  }))}
+              <>
+                <div>
+                  <label htmlFor="p-wallet" className="mb-1 block text-sm font-medium">
+                    Dompet
+                  </label>
+                  <SelectField
+                    id="p-wallet"
+                    label="Dompet"
+                    value={payWalletId}
+                    onChange={setPayWalletId}
+                    placeholder="Pilih dompet"
+                    options={activeWallets.map((w) => ({
+                      value: w.id,
+                      label: w.name,
+                      meta: formatRupiah(w.balance),
+                    }))}
+                  />
+                </div>
+                <ReceiptAttachmentField
+                  file={payProofFile}
+                  onFileChange={setPayProofFile}
+                  disabled={payMutation.isPending}
+                  label="Bukti Bayar / Struk / Invoice (opsional)"
                 />
-              </div>
+              </>
             )}
 
             {payError && (
@@ -654,7 +686,9 @@ export function DebtsPage() {
                 <dd className="font-medium">{formatShortDate(detailDebt.startDate)}</dd>
               </div>
               <div className="flex justify-between py-2.5">
-                <dt style={{ color: 'var(--text-secondary)' }}>Jatuh Tempo</dt>
+                <dt style={{ color: 'var(--text-secondary)' }}>
+                  {detailDebt.direction === 'payable' ? 'Tanggal Akhir' : 'Jatuh Tempo'}
+                </dt>
                 <dd className="font-medium">
                   {detailDebt.dueDate ? formatShortDate(detailDebt.dueDate) : 'Tidak ditentukan'}
                 </dd>

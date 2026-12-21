@@ -3,20 +3,26 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tansta
 import { useOutletContext } from 'react-router-dom';
 import { apiRequest, CategoryItem, TransactionItem, WalletItem } from '../lib/api';
 import { formatDateGroupLabel, formatRupiah, formatShortDate } from '../lib/format';
+import { useAuth } from '../contexts/AuthContext';
 import { useOffline } from '../contexts/OfflineContext';
 import { useToast } from '../contexts/ToastContext';
 import { BottomSheet } from '../components/BottomSheet';
 import { DatePicker } from '../components/DatePicker';
+import { SegmentedControl } from '../components/MotionPrimitives';
 import { SelectField } from '../components/SelectField';
 import { EmptyState, ErrorState, LoadingState } from '../components/EmptyState';
 import { PageHeader } from '../components/PageHeader';
 import { QuickAddSheet } from '../components/QuickAddSheet';
+import { ReceiptViewer, uploadReceiptAttachment } from '../components/ReceiptAttachment';
 import {
   ArrowNarrowDownIcon,
   ArrowNarrowUpIcon,
   CameraIcon,
   ClockIcon,
+  EyeIcon,
+  FileDescriptionIcon,
   FilterIcon,
+  LockIcon,
   MagnifierIcon,
   PenIcon,
   PlusIcon,
@@ -31,10 +37,12 @@ interface ShellContext {
 
 export function TransactionsPage() {
   const { openQuickAdd } = useOutletContext<ShellContext>();
+  const { user } = useAuth();
   const { pendingTransactions } = useOffline();
   const queryClient = useQueryClient();
   const { showToast } = useToast();
 
+  const [scope, setScope] = useState<'all' | 'mine' | 'family'>('all');
   const [search, setSearch] = useState('');
   const [showFilters, setShowFilters] = useState(false);
   const [kindFilter, setKindFilter] = useState<'' | 'expense' | 'income'>('');
@@ -63,12 +71,13 @@ export function TransactionsPage() {
   const transactionsQuery = useInfiniteQuery({
     queryKey: [
       'transactions',
-      { search: search.trim(), kindFilter, walletFilter, categoryFilter, fromDate, toDate },
+      { scope, search: search.trim(), kindFilter, walletFilter, categoryFilter, fromDate, toDate },
     ],
     initialPageParam: null as string | null,
     queryFn: ({ pageParam }) => {
       const params = new URLSearchParams();
       params.set('limit', '30');
+      params.set('scope', scope);
       if (search.trim()) params.set('search', search.trim());
       if (kindFilter) params.set('kind', kindFilter);
       if (walletFilter) params.set('walletId', walletFilter);
@@ -121,18 +130,70 @@ export function TransactionsPage() {
     },
   });
 
-  // FR-RCP-07: Delete receipt photo without deleting transaction
+  // FR-RCP-07: Delete receipt/invoice file without deleting transaction
   const deleteReceiptPhotoMutation = useMutation({
     mutationFn: (receiptId: string) =>
       apiRequest(`/receipts/${receiptId}/image`, { method: 'DELETE' }),
     onSuccess: async () => {
-      setSelectedTrx((prev) => (prev ? { ...prev, receiptId: null } : null));
+      setSelectedTrx((prev) =>
+        prev ? { ...prev, receiptId: null, receiptMimeType: null } : null
+      );
       await invalidateFinance();
-      showToast({ message: 'Foto struk dihapus. Transaksi tetap tersimpan.' });
+      showToast({ message: 'Bukti transaksi dihapus. Transaksi tetap tersimpan.' });
     },
     onError: (err) => {
       showToast({
-        message: err instanceof Error ? err.message : 'Gagal menghapus foto struk.',
+        message: err instanceof Error ? err.message : 'Gagal menghapus bukti transaksi.',
+        tone: 'error',
+      });
+    },
+  });
+
+  // Attach or replace optional proof/invoice directly from Transaction Detail (works on all txns)
+  const attachReceiptMutation = useMutation({
+    mutationFn: async ({ trxId, file }: { trxId: string; file: File }) => {
+      const uploaded = await uploadReceiptAttachment(file);
+      const res = await apiRequest<{ transaction: TransactionItem }>(
+        `/transactions/${trxId}/receipt`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ receiptId: uploaded.id }),
+        }
+      );
+      return res.transaction;
+    },
+    onSuccess: async (updated) => {
+      setSelectedTrx(updated);
+      await invalidateFinance();
+      showToast({ message: 'Bukti pembayaran / invoice berhasil dilampirkan.' });
+    },
+    onError: (err) => {
+      showToast({
+        message: err instanceof Error ? err.message : 'Gagal melampirkan bukti transaksi.',
+        tone: 'error',
+      });
+    },
+  });
+
+  // Admin 1-tap per-transaction visibility toggle
+  const visibilityMutation = useMutation({
+    mutationFn: ({ trxId, visibleToFamily }: { trxId: string; visibleToFamily: boolean }) =>
+      apiRequest<{ transaction: TransactionItem }>(`/transactions/${trxId}/visibility`, {
+        method: 'PATCH',
+        body: JSON.stringify({ visibleToFamily }),
+      }),
+    onSuccess: async (res) => {
+      setSelectedTrx(res.transaction);
+      await invalidateFinance();
+      showToast({
+        message: res.transaction.visibleToFamily
+          ? 'Transaksi ini sekarang terlihat oleh anggota keluarga.'
+          : 'Transaksi ini disembunyikan dari anggota keluarga.',
+      });
+    },
+    onError: (err) => {
+      showToast({
+        message: err instanceof Error ? err.message : 'Gagal mengubah visibilitas transaksi.',
         tone: 'error',
       });
     },
@@ -144,17 +205,20 @@ export function TransactionsPage() {
   );
 
   const grouped = useMemo(() => {
-    const map = new Map<string, { items: TransactionItem[]; net: number }>();
+    const map = new Map<string, { items: TransactionItem[]; net: number; hasOthers: boolean }>();
     for (const t of allTransactions) {
-      const existing = map.get(t.occurredOn) ?? { items: [], net: 0 };
+      const existing = map.get(t.occurredOn) ?? { items: [], net: 0, hasOthers: false };
       existing.items.push(t);
-      if (!t.isAdjustment) {
+      const isSelf = t.recordedBy?.isSelf !== false;
+      if (!isSelf) existing.hasOthers = true;
+      const countInNet = !t.isAdjustment && (scope === 'family' ? true : isSelf);
+      if (countInNet) {
         existing.net += t.kind === 'income' ? t.amount : -t.amount;
       }
       map.set(t.occurredOn, existing);
     }
     return Array.from(map.entries());
-  }, [allTransactions]);
+  }, [allTransactions, scope]);
 
   const resetFilters = () => {
     setKindFilter('');
@@ -178,6 +242,29 @@ export function TransactionsPage() {
             <PlusIcon size={16} />
             <span>Tambah</span>
           </button>
+        }
+      />
+
+      {/* Scope Filter: Admin sees all members; Member sees own + shared Admin */}
+      <SegmentedControl
+        layoutId="transactions-scope-pill"
+        ariaLabel="Cakupan transaksi"
+        variant="obsidian"
+        value={scope}
+        onChange={setScope}
+        className="mb-4"
+        options={
+          user?.role === 'admin'
+            ? [
+                { value: 'all', label: 'Semua' },
+                { value: 'mine', label: 'Saya' },
+                { value: 'family', label: 'Anggota' },
+              ]
+            : [
+                { value: 'all', label: 'Semua' },
+                { value: 'mine', label: 'Saya' },
+                { value: 'family', label: 'Dari Admin' },
+              ]
         }
       />
 
@@ -397,6 +484,7 @@ export function TransactionsPage() {
                     className="tabular-nums text-xs font-medium"
                     style={{ color: 'var(--text-secondary)' }}
                   >
+                    {scope === 'all' && group.hasOthers ? 'Saya: ' : ''}
                     {group.net > 0 ? '+' : ''}
                     {formatRupiah(group.net)}
                   </span>
@@ -405,8 +493,21 @@ export function TransactionsPage() {
 
               <div className="surface-card overflow-hidden">
                 <ul>
-                  {group.items.map((trx, idx) => (
-                    <li key={trx.id} className={idx < group.items.length - 1 ? 'hairline-b' : ''}>
+                  {group.items.map((trx, idx) => {
+                    const isOtherUser = trx.recordedBy?.isSelf === false;
+                    return (
+                    <li
+                      key={trx.id}
+                      className={idx < group.items.length - 1 ? 'hairline-b' : ''}
+                      style={
+                        isOtherUser
+                          ? {
+                              borderLeft: '3px solid var(--accent)',
+                              backgroundColor: 'rgba(30, 155, 255, 0.045)',
+                            }
+                          : undefined
+                      }
+                    >
                       <button
                         type="button"
                         onClick={() => setSelectedTrx(trx)}
@@ -437,25 +538,69 @@ export function TransactionsPage() {
                             )}
                           </div>
                           <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <p className="truncate text-[15px] font-semibold">
                                 {trx.category.name}
                               </p>
+                              {isOtherUser && trx.recordedBy ? (
+                                <span
+                                  className="inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                                  style={{
+                                    backgroundColor: 'var(--accent-soft)',
+                                    color: 'var(--accent)',
+                                  }}
+                                >
+                                  {trx.recordedBy.role === 'admin'
+                                    ? `Admin · ${trx.recordedBy.displayName}`
+                                    : `Anggota · ${trx.recordedBy.displayName}`}
+                                </span>
+                              ) : (
+                                <span
+                                  className="inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                                  style={{
+                                    backgroundColor: 'var(--bg-secondary)',
+                                    color: 'var(--text-secondary)',
+                                  }}
+                                >
+                                  Saya
+                                </span>
+                              )}
+                              {user?.role === 'admin' &&
+                                !isOtherUser &&
+                                trx.visibleToFamily && (
+                                  <span
+                                    title="Terlihat oleh anggota keluarga"
+                                    className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                                    style={{
+                                      backgroundColor: 'var(--income-soft)',
+                                      color: 'var(--income)',
+                                    }}
+                                  >
+                                    <EyeIcon size={11} />
+                                    <span>Keluarga</span>
+                                  </span>
+                                )}
                               {trx.receiptId && (
                                 <span
-                                  title="Memiliki lampiran foto struk"
-                                  style={{ color: 'var(--text-secondary)' }}
+                                  title={
+                                    trx.receiptMimeType === 'application/pdf'
+                                      ? 'Memiliki lampiran invoice PDF'
+                                      : 'Memiliki lampiran bukti / struk'
+                                  }
+                                  style={{ color: 'var(--accent)' }}
                                 >
-                                  <CameraIcon size={14} />
+                                  {trx.receiptMimeType === 'application/pdf' ? (
+                                    <FileDescriptionIcon size={14} />
+                                  ) : (
+                                    <CameraIcon size={14} />
+                                  )}
                                 </span>
                               )}
                             </div>
                             <p className="truncate text-xs" style={{ color: 'var(--text-secondary)' }}>
                               {trx.wallet.name}
                               {trx.wallet.isFamilyShared ? ' · Dana Keluarga' : ''}
-                              {trx.recordedBy && !trx.recordedBy.isSelf
-                                ? ` · oleh ${trx.recordedBy.displayName}`
-                                : ''}
+                              {isOtherUser ? ' · Terpisah dari laporan saya' : ''}
                               {trx.note ? ` · ${trx.note}` : ''}
                             </p>
                           </div>
@@ -476,7 +621,8 @@ export function TransactionsPage() {
                         </span>
                       </button>
                     </li>
-                  ))}
+                    );
+                  })}
                 </ul>
               </div>
             </section>
@@ -562,7 +708,41 @@ export function TransactionsPage() {
               </p>
             </div>
 
+            {selectedTrx.recordedBy && !selectedTrx.recordedBy.isSelf && (
+              <div
+                className="rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed"
+                style={{
+                  backgroundColor: 'var(--accent-soft)',
+                  color: 'var(--accent)',
+                }}
+              >
+                <p className="font-bold">
+                  Transaksi milik {selectedTrx.recordedBy.displayName} (Hanya Lihat)
+                </p>
+                <p className="mt-0.5 opacity-90">
+                  Dicatat terpisah di laporan bulanan milik {selectedTrx.recordedBy.displayName} dan
+                  tidak tercampur ke saldo maupun laporan bulanan pribadi Anda.
+                </p>
+              </div>
+            )}
+
             <dl className="divide-y divide-[var(--border-hairline)] text-sm">
+              <div className="flex justify-between gap-4 py-3">
+                <dt style={{ color: 'var(--text-secondary)' }}>Pemilik Transaksi</dt>
+                <dd
+                  className="font-semibold"
+                  style={{
+                    color:
+                      selectedTrx.recordedBy && !selectedTrx.recordedBy.isSelf
+                        ? 'var(--accent)'
+                        : 'var(--text-primary)',
+                  }}
+                >
+                  {selectedTrx.recordedBy && !selectedTrx.recordedBy.isSelf
+                    ? selectedTrx.recordedBy.displayName
+                    : 'Saya (Laporan Pribadi)'}
+                </dd>
+              </div>
               <div className="flex justify-between gap-4 py-3">
                 <dt style={{ color: 'var(--text-secondary)' }}>Kategori</dt>
                 <dd className="font-medium">{selectedTrx.category.name}</dd>
@@ -581,37 +761,82 @@ export function TransactionsPage() {
               </div>
             </dl>
 
-            {/* Attached Receipt Photo (FR-RCP-07) */}
-            {selectedTrx.receiptId && (
-              <div className="space-y-2 pt-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                    Lampiran Foto Struk
-                  </span>
-                  <button
-                    type="button"
-                    disabled={deleteReceiptPhotoMutation.isPending}
-                    onClick={() => deleteReceiptPhotoMutation.mutate(selectedTrx.receiptId!)}
-                    className="inline-flex min-h-[36px] items-center gap-1 text-xs font-semibold"
-                    style={{ color: 'var(--expense)' }}
+            {/* Admin 1-tap visibility toggle inside Detail Transaksi */}
+            {user?.role === 'admin' && selectedTrx.recordedBy?.isSelf !== false && (
+              <div
+                className="flex items-center justify-between gap-3 rounded-2xl p-3.5"
+                style={{
+                  backgroundColor: 'var(--bg-secondary)',
+                  border: '1px solid var(--border-hairline)',
+                }}
+              >
+                <div className="flex min-w-0 items-start gap-2.5">
+                  <span
+                    className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl"
+                    style={{
+                      backgroundColor: selectedTrx.visibleToFamily
+                        ? 'var(--accent-soft)'
+                        : 'var(--bg-surface-solid)',
+                      color: selectedTrx.visibleToFamily
+                        ? 'var(--accent)'
+                        : 'var(--text-secondary)',
+                    }}
                   >
-                    <TrashIcon size={14} />
-                    <span>Hapus Foto Saja</span>
-                  </button>
+                    {selectedTrx.visibleToFamily ? <EyeIcon size={16} /> : <LockIcon size={16} />}
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold">Keluarga boleh lihat transaksi ini</p>
+                    <p className="mt-0.5 text-[11px] leading-snug" style={{ color: 'var(--text-secondary)' }}>
+                      {selectedTrx.visibleToFamily
+                        ? 'Sedang tampil di halaman Transaksi anggota keluarga.'
+                        : 'Pribadi. Hanya terlihat oleh Admin.'}
+                    </p>
+                  </div>
                 </div>
-                <img
-                  src={`/api/v1/receipts/${selectedTrx.receiptId}/image`}
-                  alt="Foto struk transaksi"
-                  width={600}
-                  height={800}
-                  className="max-h-72 w-full rounded-2xl object-contain"
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={Boolean(selectedTrx.visibleToFamily)}
+                  disabled={visibilityMutation.isPending}
+                  onClick={() =>
+                    visibilityMutation.mutate({
+                      trxId: selectedTrx.id,
+                      visibleToFamily: !selectedTrx.visibleToFamily,
+                    })
+                  }
+                  className="relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors disabled:opacity-50"
                   style={{
-                    backgroundColor: 'var(--bg-secondary)',
-                    border: '1px solid var(--border-hairline)',
+                    backgroundColor: selectedTrx.visibleToFamily
+                      ? 'var(--accent)'
+                      : 'var(--bg-surface-solid)',
+                    border: '1px solid var(--border-strong)',
                   }}
-                />
+                >
+                  <span
+                    className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                      selectedTrx.visibleToFamily ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
               </div>
             )}
+
+            {/* Optional Attached Proof / Struk / Invoice Viewer + Quick Upload */}
+            <ReceiptViewer
+              receiptId={selectedTrx.receiptId}
+              receiptMimeType={selectedTrx.receiptMimeType}
+              canEdit={selectedTrx.recordedBy?.isSelf !== false}
+              attaching={attachReceiptMutation.isPending}
+              deleting={deleteReceiptPhotoMutation.isPending}
+              onAttachFile={(file) =>
+                attachReceiptMutation.mutate({ trxId: selectedTrx.id, file })
+              }
+              onDeleteReceipt={
+                selectedTrx.receiptId
+                  ? () => deleteReceiptPhotoMutation.mutate(selectedTrx.receiptId!)
+                  : undefined
+              }
+            />
 
             {selectedTrx.isAdjustment && (
               <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>

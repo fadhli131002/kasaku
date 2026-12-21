@@ -113,14 +113,16 @@ export interface TransactionItem {
   occurredOn: string;
   note: string;
   isAdjustment: boolean;
+  visibleToFamily?: boolean;
   transferPairId?: string | null;
   clientId?: string | null;
   receiptId?: string | null;
+  receiptMimeType?: string | null;
   createdAt?: string;
   updatedAt?: string;
   wallet: { id: string; name: string; type: string; isFamilyShared?: boolean };
   category: { id: string; name: string; kind: string; isSystem: boolean };
-  recordedBy?: { id: string; displayName: string; isSelf: boolean };
+  recordedBy?: { id: string; displayName: string; role?: 'admin' | 'member'; isSelf: boolean };
 }
 
 export interface TemplateItem {

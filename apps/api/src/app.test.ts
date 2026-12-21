@@ -138,13 +138,15 @@ describe('API integration & user data isolation (PRD 9.5 & 9.6)', () => {
     expect(dupRes.statusCode).toBe(200);
     expect(dupRes.json().transaction.id).toBe(trxB.id);
 
-    // User A (even though role is admin!) CANNOT read, update, or delete User B's transaction or wallet
+    // User A (Admin) can READ User B's transaction (read-only family oversight),
+    // but CANNOT update or delete User B's transaction or wallet!
     const aReadTrx = await app.inject({
       method: 'GET',
       url: `/api/v1/transactions/${trxB.id}`,
       headers: { cookie: cookieA },
     });
-    expect(aReadTrx.statusCode).toBe(404);
+    expect(aReadTrx.statusCode).toBe(200);
+    expect(aReadTrx.json().transaction.recordedBy.isSelf).toBe(false);
 
     const aDelTrx = await app.inject({
       method: 'DELETE',
@@ -785,5 +787,218 @@ describe('API integration & user data isolation (PRD 9.5 & 9.6)', () => {
     // Transfer log recorded BCA -> Mandiri
     const transfers = afterRep.familyTransfers as Array<{ fromInstitution: string; toInstitution: string; amount: number }>;
     expect(transfers.some((t) => t.fromInstitution === 'BCA' && t.toInstitution === 'Mandiri' && t.amount === 3_000_000)).toBe(true);
+  });
+
+  it('supports optional proof/invoice PDF attachment on any transaction and household admin viewing', async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const walletsB = (
+      await app.inject({
+        method: 'GET',
+        url: '/api/v1/wallets',
+        headers: { cookie: cookieB },
+      })
+    ).json().wallets;
+    const catsB = (
+      await app.inject({
+        method: 'GET',
+        url: '/api/v1/categories?kind=expense',
+        headers: { cookie: cookieB },
+      })
+    ).json().categories;
+
+    // 1. Member uploads an invoice PDF via /receipts/attachment (multipart)
+    const boundary = '----KasakuTestBoundary999';
+    const pdfBytes = Buffer.from('%PDF-1.4\n1 0 obj <<>> endobj\ntrailer <<>>\n%%EOF\n', 'utf8');
+    const multipartBody = Buffer.concat([
+      Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="invoice-listrik.pdf"\r\nContent-Type: application/pdf\r\n\r\n`,
+        'utf8'
+      ),
+      pdfBytes,
+      Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8'),
+    ]);
+
+    const uploadRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/receipts/attachment',
+      headers: {
+        cookie: cookieB,
+        'content-type': `multipart/form-data; boundary=${boundary}`,
+      },
+      payload: multipartBody,
+    });
+    expect(uploadRes.statusCode).toBe(201);
+    const uploadedReceipt = uploadRes.json().receipt;
+    expect(uploadedReceipt.mimeType).toBe('application/pdf');
+
+    // 2. Member creates a transaction with the optional invoice attached
+    const trxRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/transactions',
+      headers: { cookie: cookieB },
+      payload: {
+        kind: 'expense',
+        amount: 75_000,
+        occurredOn: today,
+        walletId: walletsB[0].id,
+        categoryId: catsB[0].id,
+        note: 'Bayar tagihan listrik',
+        receiptId: uploadedReceipt.id,
+      },
+    });
+    expect(trxRes.statusCode).toBe(201);
+    const createdTrx = trxRes.json().transaction;
+    expect(createdTrx.receiptId).toBe(uploadedReceipt.id);
+    expect(createdTrx.receiptMimeType).toBe('application/pdf');
+
+    // 3. Both Member (owner) and Admin (same household) can open the invoice file
+    const memberView = await app.inject({
+      method: 'GET',
+      url: `/api/v1/receipts/${uploadedReceipt.id}/image`,
+      headers: { cookie: cookieB },
+    });
+    expect(memberView.statusCode).toBe(200);
+    expect(memberView.headers['content-type']).toContain('application/pdf');
+
+    const adminView = await app.inject({
+      method: 'GET',
+      url: `/api/v1/receipts/${uploadedReceipt.id}/image`,
+      headers: { cookie: cookieA },
+    });
+    expect(adminView.statusCode).toBe(200);
+    expect(adminView.headers['content-type']).toContain('application/pdf');
+
+    // 4. Deleting the invoice keeps the transaction intact and clears receiptId
+    const delProof = await app.inject({
+      method: 'DELETE',
+      url: `/api/v1/receipts/${uploadedReceipt.id}/image`,
+      headers: { cookie: cookieB },
+    });
+    expect(delProof.statusCode).toBe(200);
+
+    const checkTrx = await app.inject({
+      method: 'GET',
+      url: `/api/v1/transactions/${createdTrx.id}`,
+      headers: { cookie: cookieB },
+    });
+    expect(checkTrx.statusCode).toBe(200);
+    expect(checkTrx.json().transaction.receiptId).toBeNull();
+  });
+
+  it('lets Admin see all member transactions in /transactions and control per-transaction visibleToFamily for Admin transactions', async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const [walletsA, catsA, walletsB, catsB] = await Promise.all([
+      app.inject({ method: 'GET', url: '/api/v1/wallets', headers: { cookie: cookieA } }),
+      app.inject({ method: 'GET', url: '/api/v1/categories?kind=expense', headers: { cookie: cookieA } }),
+      app.inject({ method: 'GET', url: '/api/v1/wallets', headers: { cookie: cookieB } }),
+      app.inject({ method: 'GET', url: '/api/v1/categories?kind=expense', headers: { cookie: cookieB } }),
+    ]);
+
+    const walletA = walletsA
+      .json()
+      .wallets.find((w: { isFamilyShared?: boolean }) => !w.isFamilyShared);
+    expect(walletA).toBeTruthy();
+    const catA = catsA.json().categories[0];
+    const walletB = walletsB
+      .json()
+      .wallets.find((w: { isFamilyShared?: boolean }) => !w.isFamilyShared);
+    expect(walletB).toBeTruthy();
+    const catB = catsB.json().categories[0];
+
+    // 1. Member records a transaction -> Admin immediately sees it in /transactions (all & family)
+    const memberTrxRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/transactions',
+      headers: { cookie: cookieB },
+      payload: {
+        kind: 'expense',
+        amount: 26_000,
+        occurredOn: today,
+        walletId: walletB.id,
+        categoryId: catB.id,
+        note: 'Beli bakso anggota',
+      },
+    });
+    expect(memberTrxRes.statusCode).toBe(201);
+    const memberTrxId = memberTrxRes.json().transaction.id;
+
+    const adminListAll = await app.inject({
+      method: 'GET',
+      url: '/api/v1/transactions?scope=all',
+      headers: { cookie: cookieA },
+    });
+    expect(adminListAll.statusCode).toBe(200);
+    expect(
+      adminListAll.json().transactions.some((t: { id: string }) => t.id === memberTrxId)
+    ).toBe(true);
+
+    // 2. Admin records a PRIVATE transaction (visibleToFamily: false) -> Member CANNOT see it
+    const adminPrivRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/transactions',
+      headers: { cookie: cookieA },
+      payload: {
+        kind: 'expense',
+        amount: 333_000,
+        occurredOn: today,
+        walletId: walletA.id,
+        categoryId: catA.id,
+        note: 'Rahasia pribadi admin',
+        visibleToFamily: false,
+      },
+    });
+    expect(adminPrivRes.statusCode).toBe(201);
+    const adminPrivId = adminPrivRes.json().transaction.id;
+
+    const memberListBefore = await app.inject({
+      method: 'GET',
+      url: '/api/v1/transactions?scope=all',
+      headers: { cookie: cookieB },
+    });
+    expect(
+      memberListBefore.json().transactions.some((t: { id: string }) => t.id === adminPrivId)
+    ).toBe(false);
+
+    const memberDirectPriv = await app.inject({
+      method: 'GET',
+      url: `/api/v1/transactions/${adminPrivId}`,
+      headers: { cookie: cookieB },
+    });
+    expect(memberDirectPriv.statusCode).toBe(404);
+
+    // 3. Admin toggles visibleToFamily = true -> Member immediately sees it (read-only)
+    const toggleRes = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/transactions/${adminPrivId}/visibility`,
+      headers: { cookie: cookieA },
+      payload: { visibleToFamily: true },
+    });
+    expect(toggleRes.statusCode).toBe(200);
+    expect(toggleRes.json().transaction.visibleToFamily).toBe(true);
+
+    const memberListAfter = await app.inject({
+      method: 'GET',
+      url: '/api/v1/transactions?scope=family',
+      headers: { cookie: cookieB },
+    });
+    expect(
+      memberListAfter.json().transactions.some((t: { id: string }) => t.id === adminPrivId)
+    ).toBe(true);
+
+    // Member still cannot delete Admin's shared transaction or call /visibility
+    const memberDel = await app.inject({
+      method: 'DELETE',
+      url: `/api/v1/transactions/${adminPrivId}`,
+      headers: { cookie: cookieB },
+    });
+    expect(memberDel.statusCode).toBe(404);
+
+    const memberToggle = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/transactions/${memberTrxId}/visibility`,
+      headers: { cookie: cookieB },
+      payload: { visibleToFamily: false },
+    });
+    expect(memberToggle.statusCode).toBe(403);
   });
 });

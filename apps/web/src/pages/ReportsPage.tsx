@@ -2,11 +2,12 @@ import React, { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
+  Area,
+  AreaChart,
   Bar,
   BarChart,
+  CartesianGrid,
   Cell,
-  Line,
-  LineChart,
   Pie,
   PieChart,
   ResponsiveContainer,
@@ -16,6 +17,7 @@ import {
 } from 'recharts';
 import { apiRequest, FinancialHealthResponse, MonthlyReportResponse } from '../lib/api';
 import { formatPeriodLabel, formatRupiah, formatShortDate, getTodayWib } from '../lib/format';
+import { useAuth } from '../contexts/AuthContext';
 import { EmptyState, ErrorState, LoadingState } from '../components/EmptyState';
 import { SegmentedControl } from '../components/MotionPrimitives';
 import { PageHeader } from '../components/PageHeader';
@@ -30,7 +32,86 @@ import {
   TriangleAlertIcon,
 } from '../components/icons';
 
-const DONUT_COLORS = ['#0066D6', '#157A36', '#C81E1E', '#A14B00', '#4F46E5', '#0D9488', '#71717A'];
+const DONUT_COLORS = ['#1E9BFF', '#34D369', '#FF6961', '#FFB340', '#818CF8', '#2DD4BF', '#94A3B8'];
+
+interface TooltipEntry {
+  name?: string;
+  value?: number | string | null;
+  color?: string;
+  payload?: Record<string, unknown>;
+}
+
+function ChartTooltip({
+  active,
+  payload,
+  label,
+  labelPrefix,
+  valueFormatter,
+}: {
+  active?: boolean;
+  payload?: TooltipEntry[];
+  label?: string | number;
+  labelPrefix?: string;
+  valueFormatter: (val: number | null, entry?: TooltipEntry) => string;
+}) {
+  if (!active || !payload || payload.length === 0) return null;
+
+  const heading =
+    label !== undefined && label !== null && String(label).length > 0
+      ? `${labelPrefix ?? ''}${label}`
+      : String(payload[0]?.name ?? '');
+
+  return (
+    <div
+      className="min-w-[164px] rounded-2xl px-3.5 py-2.5 text-xs"
+      style={{
+        backgroundColor: 'var(--bg-surface-solid)',
+        border: '1px solid var(--border-strong)',
+        boxShadow: 'var(--shadow-toast)',
+        color: 'var(--text-primary)',
+      }}
+    >
+      {heading && (
+        <p
+          className="mb-2 border-b pb-1.5 text-[11px] font-semibold"
+          style={{ borderColor: 'var(--border-hairline)', color: 'var(--text-secondary)' }}
+        >
+          {heading}
+        </p>
+      )}
+      <div className="space-y-1.5">
+        {payload.map((entry, idx) => {
+          const rawVal = entry.value;
+          const numericVal =
+            rawVal === null || rawVal === undefined || rawVal === '' ? null : Number(rawVal);
+          const dotColor =
+            entry.color && !entry.color.startsWith('url(')
+              ? entry.color
+              : entry.name === 'Pemasukan'
+                ? '#34D369'
+                : entry.name === 'Pengeluaran'
+                  ? '#FF6961'
+                  : '#1E9BFF';
+
+          return (
+            <div key={`${entry.name ?? 'item'}-${idx}`} className="flex items-center justify-between gap-4">
+              <span className="flex items-center gap-2" style={{ color: 'var(--text-secondary)' }}>
+                <span
+                  className="h-2.5 w-2.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: dotColor }}
+                />
+                <span>{entry.name}</span>
+              </span>
+              <span className="tabular-nums font-bold" style={{ color: 'var(--text-primary)' }}>
+                {valueFormatter(numericVal, entry)}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
 
 function shiftMonth(monthKey: string, delta: number): string {
   const [y, m] = monthKey.split('-').map(Number);
@@ -64,11 +145,13 @@ function indicatorMeta(status: 'poor' | 'adequate' | 'healthy') {
 }
 
 export function ReportsPage() {
+  const { user } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const [tab, setTab] = useState<'monthly' | 'health'>(() =>
     searchParams.get('tab') === 'health' ? 'health' : 'monthly'
   );
   const [month, setMonth] = useState(() => getTodayWib().slice(0, 7));
+  const [selectedMemberId, setSelectedMemberId] = useState<string>('');
 
   useEffect(() => {
     const paramTab = searchParams.get('tab');
@@ -85,9 +168,25 @@ export function ReportsPage() {
     setSearchParams(nextParams, { replace: true });
   };
 
+  const familyMembersQuery = useQuery({
+    queryKey: ['family-accessible-members'],
+    queryFn: () =>
+      apiRequest<{
+        members: { id: string; username: string; displayName: string; role: 'admin' | 'member' }[];
+      }>('/family/accessible-members'),
+    enabled: user?.role === 'admin' && tab === 'monthly',
+  });
+
+  const memberQueryParam = selectedMemberId ? `&memberId=${encodeURIComponent(selectedMemberId)}` : '';
+  const selectedMemberObj = familyMembersQuery.data?.members.find((m) => m.id === selectedMemberId);
+  const activeOwnerLabel = selectedMemberObj
+    ? selectedMemberObj.displayName
+    : user?.displayName ?? 'Saya';
+
   const reportQuery = useQuery({
-    queryKey: ['monthly-report', month],
-    queryFn: () => apiRequest<MonthlyReportResponse>(`/reports/monthly?month=${month}`),
+    queryKey: ['monthly-report', month, selectedMemberId],
+    queryFn: () =>
+      apiRequest<MonthlyReportResponse>(`/reports/monthly?month=${month}${memberQueryParam}`),
     enabled: tab === 'monthly',
   });
 
@@ -111,16 +210,16 @@ export function ReportsPage() {
           tab === 'monthly' ? (
             <div className="flex items-center gap-2">
               <a
-                href={`/api/v1/reports/monthly/csv?month=${month}`}
-                download={`laporan-keuangan-${month}.csv`}
+                href={`/api/v1/reports/monthly/csv?month=${month}${memberQueryParam}`}
+                download={`laporan-keuangan-${selectedMemberObj ? `${selectedMemberObj.username}-` : ''}${month}.csv`}
                 className="btn-secondary inline-flex items-center gap-1.5 px-3.5 text-sm"
               >
                 <DownloadIcon size={16} />
                 <span>CSV</span>
               </a>
               <a
-                href={`/api/v1/reports/monthly/pdf?month=${month}`}
-                download={`laporan-bulanan-${month}.pdf`}
+                href={`/api/v1/reports/monthly/pdf?month=${month}${memberQueryParam}`}
+                download={`laporan-bulanan-${selectedMemberObj ? `${selectedMemberObj.username}-` : ''}${month}.pdf`}
                 className="btn-primary inline-flex items-center gap-1.5 px-3.5 text-sm"
               >
                 <DownloadIcon size={16} />
@@ -210,30 +309,57 @@ export function ReportsPage() {
 
                 {/* 6-Month Score Trend */}
                 <section className="surface-card p-5">
-                  <h2 className="headline-text">Tren Skor 6 Bulan Terakhir</h2>
-                  <div className="mt-4 h-48 w-full">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="headline-text">Tren Skor 6 Bulan Terakhir</h2>
+                    <span className="flex items-center gap-1.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
+                      <span className="h-2 w-2 rounded-full bg-[#1E9BFF]" />
+                      Skor (0-100)
+                    </span>
+                  </div>
+                  <div className="mt-4 h-52 w-full">
                     <ResponsiveContainer width="100%" height="100%">
-                      <LineChart data={health.sixMonthTrend}>
-                        <XAxis dataKey="label" tickLine={false} axisLine={false} fontSize={12} />
-                        <YAxis domain={[0, 100]} tickLine={false} axisLine={false} fontSize={11} width={32} />
-                        <Tooltip
-                          formatter={(v) => (v !== null ? `${v} / 100` : 'Belum ada data')}
-                          contentStyle={{
-                            backgroundColor: 'var(--bg-surface)',
-                            borderColor: 'var(--border-hairline)',
-                            borderRadius: 12,
-                            fontSize: 12,
-                          }}
+                      <AreaChart data={health.sixMonthTrend} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
+                        <defs>
+                          <linearGradient id="kasakuScoreFill" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stopColor="#1E9BFF" stopOpacity={0.28} />
+                            <stop offset="100%" stopColor="#1E9BFF" stopOpacity={0} />
+                          </linearGradient>
+                        </defs>
+                        <CartesianGrid vertical={false} stroke="var(--border-hairline)" strokeDasharray="3 4" />
+                        <XAxis
+                          dataKey="label"
+                          tickLine={false}
+                          axisLine={false}
+                          tick={{ fill: 'var(--text-secondary)', fontSize: 11 }}
+                          dy={6}
                         />
-                        <Line
+                        <YAxis
+                          domain={[0, 100]}
+                          tickLine={false}
+                          axisLine={false}
+                          tick={{ fill: 'var(--text-secondary)', fontSize: 11 }}
+                          width={40}
+                        />
+                        <Tooltip
+                          cursor={{ stroke: 'var(--border-strong)', strokeWidth: 1, strokeDasharray: '4 4' }}
+                          content={
+                            <ChartTooltip
+                              valueFormatter={(v) => (v !== null ? `${v} / 100` : 'Belum ada data')}
+                            />
+                          }
+                        />
+                        <Area
                           type="monotone"
                           dataKey="score"
                           name="Skor"
-                          stroke="#0066D6"
+                          stroke="#1E9BFF"
                           strokeWidth={2.5}
+                          fill="url(#kasakuScoreFill)"
                           connectNulls
+                          dot={{ r: 3.5, fill: '#1E9BFF', stroke: 'var(--bg-surface-solid)', strokeWidth: 2 }}
+                          activeDot={{ r: 5.5, fill: '#1E9BFF', stroke: 'var(--bg-surface-solid)', strokeWidth: 2.5 }}
                         />
-                      </LineChart>
+                      </AreaChart>
                     </ResponsiveContainer>
                   </div>
                 </section>
@@ -316,6 +442,62 @@ export function ReportsPage() {
         ) : null
       ) : (
         <div className="space-y-5">
+          {/* Account isolation banner / Admin per-person selector */}
+          <div className="surface-card space-y-2.5 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                  Laporan Milik (Terpisah per Akun)
+                </p>
+                <p className="text-sm font-bold">{activeOwnerLabel}</p>
+              </div>
+              <span
+                className="rounded-full px-2.5 py-1 text-[11px] font-semibold"
+                style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+              >
+                {selectedMemberId ? 'Laporan Anggota' : 'Laporan Pribadi'}
+              </span>
+            </div>
+
+            {user?.role === 'admin' && (familyMembersQuery.data?.members.length ?? 0) > 0 && (
+              <div className="flex flex-wrap gap-2 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => setSelectedMemberId('')}
+                  className="min-h-[34px] rounded-full px-3 text-xs font-semibold transition-colors"
+                  style={{
+                    backgroundColor: !selectedMemberId ? 'var(--accent)' : 'var(--bg-secondary)',
+                    color: !selectedMemberId ? '#FFFFFF' : 'var(--text-primary)',
+                  }}
+                >
+                  Saya ({user.displayName})
+                </button>
+                {(familyMembersQuery.data?.members ?? []).map((m) => {
+                  const active = selectedMemberId === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setSelectedMemberId(m.id)}
+                      className="min-h-[34px] rounded-full px-3 text-xs font-semibold transition-colors"
+                      style={{
+                        backgroundColor: active ? 'var(--accent)' : 'var(--bg-secondary)',
+                        color: active ? '#FFFFFF' : 'var(--text-primary)',
+                      }}
+                    >
+                      {m.displayName}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+              Setiap laporan bulanan dihitung khusus dari transaksi milik {activeOwnerLabel} saja,
+              tidak tercampur dengan akun keluarga lain.
+            </p>
+          </div>
+
           {/* Month Navigator */}
           <div className="surface-card flex items-center justify-between gap-2 px-3 py-2">
             <button
@@ -400,16 +582,16 @@ export function ReportsPage() {
 
               <div className="grid grid-cols-2 gap-2.5 md:hidden">
                 <a
-                  href={`/api/v1/reports/monthly/csv?month=${month}`}
-                  download={`laporan-keuangan-${month}.csv`}
+                  href={`/api/v1/reports/monthly/csv?month=${month}${memberQueryParam}`}
+                  download={`laporan-keuangan-${selectedMemberObj ? `${selectedMemberObj.username}-` : ''}${month}.csv`}
                   className="btn-secondary flex items-center justify-center gap-2 text-sm"
                 >
                   <DownloadIcon size={16} />
                   <span>Unduh CSV</span>
                 </a>
                 <a
-                  href={`/api/v1/reports/monthly/pdf?month=${month}`}
-                  download={`laporan-bulanan-${month}.pdf`}
+                  href={`/api/v1/reports/monthly/pdf?month=${month}${memberQueryParam}`}
+                  download={`laporan-bulanan-${selectedMemberObj ? `${selectedMemberObj.username}-` : ''}${month}.pdf`}
                   className="btn-primary flex items-center justify-center gap-2 text-sm"
                 >
                   <DownloadIcon size={16} />
@@ -418,32 +600,79 @@ export function ReportsPage() {
               </div>
 
               <section className="surface-card p-5">
-                <h2 className="headline-text">Pemasukan vs Pengeluaran (6 Bulan Terakhir)</h2>
-                <p className="mt-0.5 mb-4 text-xs" style={{ color: 'var(--text-secondary)' }}>
-                  Perbandingan arus kas bulanan dalam Rupiah.
-                </p>
-                <div className="h-56 w-full">
+                <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2 className="headline-text">Pemasukan vs Pengeluaran (6 Bulan Terakhir)</h2>
+                    <p className="mt-0.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
+                      Perbandingan arus kas bulanan dalam Rupiah.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-3.5 text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-2.5 w-2.5 rounded-full bg-[#34D369]" />
+                      Pemasukan
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-2.5 w-2.5 rounded-full bg-[#FF6961]" />
+                      Pengeluaran
+                    </span>
+                  </div>
+                </div>
+                <div className="h-60 w-full">
                   <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={data.sixMonthTrend} barGap={4}>
-                      <XAxis dataKey="label" tickLine={false} axisLine={false} fontSize={12} />
+                    <BarChart
+                      data={data.sixMonthTrend}
+                      barGap={6}
+                      barCategoryGap="26%"
+                      margin={{ top: 8, right: 8, left: 0, bottom: 0 }}
+                    >
+                      <defs>
+                        <linearGradient id="kasakuIncomeBar" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor="#34D369" stopOpacity={1} />
+                          <stop offset="100%" stopColor="#16A34A" stopOpacity={0.85} />
+                        </linearGradient>
+                        <linearGradient id="kasakuExpenseBar" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor="#FF6961" stopOpacity={1} />
+                          <stop offset="100%" stopColor="#DC2626" stopOpacity={0.85} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid vertical={false} stroke="var(--border-hairline)" strokeDasharray="3 4" />
+                      <XAxis
+                        dataKey="label"
+                        tickLine={false}
+                        axisLine={false}
+                        tick={{ fill: 'var(--text-secondary)', fontSize: 11 }}
+                        dy={6}
+                      />
                       <YAxis
                         tickLine={false}
                         axisLine={false}
-                        fontSize={11}
+                        tick={{ fill: 'var(--text-secondary)', fontSize: 11 }}
                         tickFormatter={compactRupiah}
                         width={68}
                       />
                       <Tooltip
-                        formatter={(value) => formatRupiah(Number(value ?? 0))}
-                        contentStyle={{
-                          backgroundColor: 'var(--bg-surface)',
-                          borderColor: 'var(--border-hairline)',
-                          borderRadius: 12,
-                          fontSize: 12,
-                        }}
+                        cursor={{ fill: 'rgba(148, 163, 184, 0.08)', radius: 10 }}
+                        content={
+                          <ChartTooltip
+                            valueFormatter={(v) => formatRupiah(Number(v ?? 0))}
+                          />
+                        }
                       />
-                      <Bar dataKey="income" name="Pemasukan" fill="#157A36" radius={[6, 6, 0, 0]} />
-                      <Bar dataKey="expense" name="Pengeluaran" fill="#C81E1E" radius={[6, 6, 0, 0]} />
+                      <Bar
+                        dataKey="income"
+                        name="Pemasukan"
+                        fill="url(#kasakuIncomeBar)"
+                        radius={[8, 8, 2, 2]}
+                        maxBarSize={28}
+                      />
+                      <Bar
+                        dataKey="expense"
+                        name="Pengeluaran"
+                        fill="url(#kasakuExpenseBar)"
+                        radius={[8, 8, 2, 2]}
+                        maxBarSize={28}
+                      />
                     </BarChart>
                   </ResponsiveContainer>
                 </div>
@@ -457,16 +686,18 @@ export function ReportsPage() {
                   </p>
                 ) : (
                   <div className="mt-4 grid grid-cols-1 items-center gap-6 md:grid-cols-2">
-                    <div className="h-52 w-full">
+                    <div className="h-56 w-full">
                       <ResponsiveContainer width="100%" height="100%">
                         <PieChart>
                           <Pie
                             data={data.expenseByCategory}
                             dataKey="amount"
                             nameKey="categoryName"
-                            innerRadius={56}
-                            outerRadius={86}
-                            paddingAngle={2}
+                            innerRadius={58}
+                            outerRadius={88}
+                            paddingAngle={3}
+                            cornerRadius={5}
+                            stroke="none"
                           >
                             {data.expenseByCategory.map((entry, index) => (
                               <Cell
@@ -476,13 +707,15 @@ export function ReportsPage() {
                             ))}
                           </Pie>
                           <Tooltip
-                            formatter={(value) => formatRupiah(Number(value ?? 0))}
-                            contentStyle={{
-                              backgroundColor: 'var(--bg-surface)',
-                              borderColor: 'var(--border-hairline)',
-                              borderRadius: 12,
-                              fontSize: 12,
-                            }}
+                            content={
+                              <ChartTooltip
+                                valueFormatter={(v, entry) => {
+                                  const pct = entry?.payload?.percentage;
+                                  const rp = formatRupiah(Number(v ?? 0));
+                                  return typeof pct === 'number' ? `${rp} (${pct}%)` : rp;
+                                }}
+                              />
+                            }
                           />
                         </PieChart>
                       </ResponsiveContainer>
@@ -515,40 +748,62 @@ export function ReportsPage() {
               </section>
 
               <section className="surface-card p-5">
-                <h2 className="headline-text">Tren Saldo Harian</h2>
-                <p className="mt-0.5 mb-4 text-xs" style={{ color: 'var(--text-secondary)' }}>
-                  Pergerakan total saldo dompet aktif sepanjang periode {periodLabel}.
-                </p>
-                <div className="h-52 w-full">
+                <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <h2 className="headline-text">Tren Saldo Harian</h2>
+                    <p className="mt-0.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
+                      Pergerakan total saldo dompet aktif sepanjang periode {periodLabel}.
+                    </p>
+                  </div>
+                  <span className="inline-flex items-center gap-1.5 text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                    <span className="h-2.5 w-2.5 rounded-full bg-[#1E9BFF]" />
+                    Total Saldo
+                  </span>
+                </div>
+                <div className="h-56 w-full">
                   <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={data.dailyBalanceTrend}>
-                      <XAxis dataKey="dayLabel" tickLine={false} axisLine={false} fontSize={11} />
+                    <AreaChart data={data.dailyBalanceTrend} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+                      <defs>
+                        <linearGradient id="kasakuBalanceFill" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor="#1E9BFF" stopOpacity={0.26} />
+                          <stop offset="100%" stopColor="#1E9BFF" stopOpacity={0} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid vertical={false} stroke="var(--border-hairline)" strokeDasharray="3 4" />
+                      <XAxis
+                        dataKey="dayLabel"
+                        tickLine={false}
+                        axisLine={false}
+                        tick={{ fill: 'var(--text-secondary)', fontSize: 11 }}
+                        dy={6}
+                      />
                       <YAxis
                         tickLine={false}
                         axisLine={false}
-                        fontSize={11}
+                        tick={{ fill: 'var(--text-secondary)', fontSize: 11 }}
                         tickFormatter={compactRupiah}
                         width={68}
                       />
                       <Tooltip
-                        formatter={(value) => formatRupiah(Number(value ?? 0))}
-                        labelFormatter={(l) => `Tanggal ${l}`}
-                        contentStyle={{
-                          backgroundColor: 'var(--bg-surface)',
-                          borderColor: 'var(--border-hairline)',
-                          borderRadius: 12,
-                          fontSize: 12,
-                        }}
+                        cursor={{ stroke: 'var(--border-strong)', strokeWidth: 1, strokeDasharray: '4 4' }}
+                        content={
+                          <ChartTooltip
+                            labelPrefix="Tanggal "
+                            valueFormatter={(v) => formatRupiah(Number(v ?? 0))}
+                          />
+                        }
                       />
-                      <Line
+                      <Area
                         type="monotone"
                         dataKey="balance"
                         name="Saldo"
-                        stroke="#0066D6"
+                        stroke="#1E9BFF"
                         strokeWidth={2.5}
+                        fill="url(#kasakuBalanceFill)"
                         dot={false}
+                        activeDot={{ r: 5, fill: '#1E9BFF', stroke: 'var(--bg-surface-solid)', strokeWidth: 2.5 }}
                       />
-                    </LineChart>
+                    </AreaChart>
                   </ResponsiveContainer>
                 </div>
               </section>

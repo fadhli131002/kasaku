@@ -187,6 +187,7 @@ export async function familyRoutes(app: FastifyInstance) {
         include: {
           wallet: { select: { id: true, name: true, type: true, isFamilyShared: true } },
           category: { select: { id: true, name: true, kind: true, isSystem: true } },
+          receipt: { select: { id: true, mimeType: true } },
         },
       }),
     ]);
@@ -256,6 +257,8 @@ export async function familyRoutes(app: FastifyInstance) {
         note: t.note,
         isAdjustment: t.isAdjustment,
         transferPairId: t.transferPairId,
+        receiptId: t.receiptId,
+        receiptMimeType: t.receipt?.mimeType ?? null,
         wallet: t.wallet,
         category: t.category,
       })),
@@ -381,6 +384,7 @@ export async function familyRoutes(app: FastifyInstance) {
         include: {
           wallet: { select: { id: true, name: true, institution: true, type: true } },
           user: { select: { id: true, displayName: true } },
+          receipt: { select: { id: true, mimeType: true } },
         },
       }),
     ]);
@@ -518,6 +522,8 @@ export async function familyRoutes(app: FastifyInstance) {
         toWalletName: b.in!.wallet.name,
         toInstitution: b.in!.wallet.institution ?? null,
         note: b.out!.note,
+        receiptId: b.out!.receiptId ?? b.in!.receiptId ?? null,
+        receiptMimeType: b.out!.receipt?.mimeType ?? b.in!.receipt?.mimeType ?? null,
       }));
 
     return {

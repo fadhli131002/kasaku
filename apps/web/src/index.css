@@ -509,6 +509,14 @@ html.dark .glass-sheet {
   border-radius: 9999px;
 }
 
+/* Prevent browser focus ring flash when tapping Recharts SVGs */
+.recharts-wrapper,
+.recharts-surface,
+.recharts-wrapper:focus,
+.recharts-surface:focus {
+  outline: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

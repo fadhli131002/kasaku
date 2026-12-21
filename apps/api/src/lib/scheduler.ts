@@ -221,15 +221,21 @@ export async function generateRemindersForUser(userId: string): Promise<void> {
 
     const dueStr = formatDateOnly(d.dueDate);
     const isOverdue = d.dueDate.getTime() < todayUtc.getTime();
-    const label = d.direction === 'payable' ? 'Utang' : 'Piutang';
+    const isPayable = d.direction === 'payable';
 
     await createDedupedNotification({
       userId,
       type: 'debt_due',
-      title: isOverdue
-        ? `${label} terlambat: ${d.counterparty}`
-        : `${label} segera jatuh tempo: ${d.counterparty}`,
-      body: `Sisa Rp ${new Intl.NumberFormat('id-ID').format(remaining)} dengan jatuh tempo ${dueStr}.`,
+      title: isPayable
+        ? isOverdue
+          ? `Utang melewati tanggal akhir: ${d.counterparty}`
+          : `Utang mendekati tanggal akhir: ${d.counterparty}`
+        : isOverdue
+          ? `Piutang terlambat: ${d.counterparty}`
+          : `Piutang segera jatuh tempo: ${d.counterparty}`,
+      body: isPayable
+        ? `Sisa Rp ${new Intl.NumberFormat('id-ID').format(remaining)} dengan tanggal akhir ${dueStr}.`
+        : `Sisa Rp ${new Intl.NumberFormat('id-ID').format(remaining)} dengan jatuh tempo ${dueStr}.`,
       link: '/utang',
       dedupeKey: `debt:${d.id}:${isOverdue ? 'overdue' : 'soon'}:${period.monthKey}`,
     });

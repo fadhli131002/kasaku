@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { FastifyInstance } from 'fastify';
-import { Prisma, ReceiptStatus, TransactionKind } from '@prisma/client';
+import { Prisma, ReceiptStatus, TransactionKind, UserRole } from '@prisma/client';
 import { z } from 'zod';
 import { config } from '../config.js';
 import { bigIntToNumber } from '../lib/balance.js';
@@ -14,11 +14,18 @@ import { requireAuthCompleted } from '../plugins/auth.js';
 
 const STORAGE_ROOT = path.resolve(process.cwd(), 'storage', 'receipts');
 const ALLOWED_MIME = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const ATTACHMENT_ALLOWED_MIME = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'application/pdf',
+]);
 const MAX_FILE_BYTES = 8 * 1024 * 1024; // 8 MB per PRD 9.5
 
 function mimeToExt(mime: string): string {
   if (mime === 'image/png') return '.png';
   if (mime === 'image/webp') return '.webp';
+  if (mime === 'application/pdf') return '.pdf';
   return '.jpg';
 }
 
@@ -84,6 +91,7 @@ const confirmReceiptSchema = z.object({
   walletId: z.string().min(1, 'Dompet wajib dipilih.'),
   categoryId: z.string().min(1, 'Kategori wajib dipilih.'),
   note: z.string().trim().max(300).optional().default(''),
+  visibleToFamily: z.boolean().optional().default(false),
 });
 
 export async function receiptRoutes(app: FastifyInstance) {
@@ -382,6 +390,8 @@ export async function receiptRoutes(app: FastifyInstance) {
         occurredOn: parseDateOnly(body.occurredOn),
         note: body.note,
         receiptId: receipt.id,
+        visibleToFamily:
+          request.user!.role === UserRole.admin ? Boolean(body.visibleToFamily) : false,
       },
       include: {
         wallet: { select: { id: true, name: true, type: true } },
@@ -406,35 +416,145 @@ export async function receiptRoutes(app: FastifyInstance) {
     });
   });
 
-  // PRD 9.5: Authenticated private receipt image access
+  // Optional proof/invoice attachment upload for ANY transaction (no AI scan, no daily quota)
+  app.post('/receipts/attachment', { preHandler: [requireAuthCompleted] }, async (request, reply) => {
+    const userId = request.user!.id;
+
+    if (!request.isMultipart()) {
+      throw new AppError(400, 'INVALID_UPLOAD', 'Unggahan harus menggunakan multipart/form-data.');
+    }
+
+    const file = await request.file();
+    if (!file) {
+      throw new AppError(400, 'MISSING_FILE', 'Pilih foto struk atau berkas invoice terlebih dahulu.');
+    }
+
+    if (!ATTACHMENT_ALLOWED_MIME.has(file.mimetype)) {
+      throw new AppError(
+        400,
+        'INVALID_MIME',
+        'Format berkas tidak didukung. Gunakan gambar JPEG, PNG, WebP, atau dokumen PDF.'
+      );
+    }
+
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    for await (const chunk of file.file) {
+      totalBytes += chunk.length;
+      if (totalBytes > MAX_FILE_BYTES) {
+        throw new AppError(413, 'FILE_TOO_LARGE', 'Ukuran berkas maksimal 8 MB.');
+      }
+      chunks.push(chunk);
+    }
+    const fileBuffer = Buffer.concat(chunks);
+    if (fileBuffer.length === 0) {
+      throw new AppError(400, 'EMPTY_FILE', 'Berkas kosong.');
+    }
+
+    const fileHash = crypto.createHash('sha256').update(fileBuffer).digest('hex');
+
+    const userDir = path.join(STORAGE_ROOT, userId);
+    await fs.mkdir(userDir, { recursive: true });
+    const filename = `proof-${Date.now()}-${crypto.randomBytes(6).toString('hex')}${mimeToExt(file.mimetype)}`;
+    const relativePath = path.join(userId, filename);
+    const fullPath = path.join(STORAGE_ROOT, relativePath);
+    await fs.writeFile(fullPath, fileBuffer);
+
+    const receipt = await prisma.receipt.create({
+      data: {
+        userId,
+        filePath: relativePath,
+        fileHash,
+        mimeType: file.mimetype,
+        status: ReceiptStatus.processed,
+      },
+    });
+
+    return reply.status(201).send({
+      receipt: {
+        id: receipt.id,
+        mimeType: receipt.mimeType,
+        status: receipt.status,
+        hasImage: true,
+        createdAt: receipt.createdAt.toISOString(),
+      },
+    });
+  });
+
+  // PRD 9.5: Authenticated private receipt/invoice access (with household sharing & admin visibility)
   app.get('/receipts/:id/image', { preHandler: [requireAuthCompleted] }, async (request, reply) => {
     const { id } = z.object({ id: z.string().min(1) }).parse(request.params);
-    const receipt = await prisma.receipt.findFirst({
-      where: { id, userId: request.user!.id },
+    const current = request.user!;
+
+    const receipt = await prisma.receipt.findUnique({
+      where: { id },
+      include: {
+        user: {
+          select: { id: true, householdId: true, role: true, shareOverviewWithMembers: true },
+        },
+        transactions: {
+          where: { deletedAt: null },
+          select: {
+            userId: true,
+            transferPairId: true,
+            visibleToFamily: true,
+            wallet: { select: { isFamilyShared: true } },
+          },
+        },
+      },
     });
+
     if (!receipt || !receipt.filePath) {
-      throw new AppError(404, 'NOT_FOUND', 'Foto struk tidak ditemukan.');
+      throw new AppError(404, 'NOT_FOUND', 'Bukti transaksi tidak ditemukan.');
+    }
+
+    const sameHousehold = receipt.user.householdId === current.householdId;
+    let canView = receipt.userId === current.id;
+
+    if (!canView && sameHousehold) {
+      if (current.role === UserRole.admin) {
+        canView = true;
+      } else if (
+        receipt.user.role === UserRole.admin &&
+        receipt.user.shareOverviewWithMembers === true
+      ) {
+        canView = true;
+      } else if (
+        receipt.transactions.some(
+          (t) =>
+            t.userId === current.id ||
+            t.wallet.isFamilyShared === true ||
+            t.visibleToFamily === true
+        )
+      ) {
+        canView = true;
+      }
+    }
+
+    if (!canView) {
+      throw new AppError(404, 'NOT_FOUND', 'Bukti transaksi tidak ditemukan.');
     }
 
     const fullPath = path.join(STORAGE_ROOT, receipt.filePath);
     const data = await fs.readFile(fullPath).catch(() => null);
     if (!data) {
-      throw new AppError(404, 'NOT_FOUND', 'Berkas foto struk tidak ditemukan.');
+      throw new AppError(404, 'NOT_FOUND', 'Berkas bukti transaksi tidak ditemukan.');
     }
 
     reply.header('Content-Type', receipt.mimeType);
-    reply.header('Cache-Control', 'private, max-age=3600');
+    reply.header('Content-Disposition', 'inline');
+    reply.header('Cache-Control', 'private, no-store');
     return reply.send(data);
   });
 
-  // FR-RCP-07: Delete photo without deleting linked transaction
+  // FR-RCP-07: Delete proof/invoice file without deleting linked transaction
   app.delete('/receipts/:id/image', { preHandler: [requireAuthCompleted] }, async (request) => {
     const { id } = z.object({ id: z.string().min(1) }).parse(request.params);
     const userId = request.user!.id;
 
     const receipt = await prisma.receipt.findFirst({ where: { id, userId } });
     if (!receipt) {
-      throw new AppError(404, 'NOT_FOUND', 'Struk tidak ditemukan.');
+      throw new AppError(404, 'NOT_FOUND', 'Bukti transaksi tidak ditemukan.');
     }
 
     if (receipt.filePath) {
@@ -444,7 +564,7 @@ export async function receiptRoutes(app: FastifyInstance) {
 
     await prisma.$transaction([
       prisma.transaction.updateMany({
-        where: { userId, receiptId: receipt.id },
+        where: { receiptId: receipt.id },
         data: { receiptId: null },
       }),
       prisma.receipt.delete({ where: { id: receipt.id } }),
