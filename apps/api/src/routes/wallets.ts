@@ -20,12 +20,14 @@ const createWalletSchema = z.object({
   type: walletTypeEnum,
   openingBalance: z.number().int('Saldo awal harus berupa bilangan bulat Rupiah.').default(0),
   isLiquid: z.boolean().optional(),
+  isFamilyShared: z.boolean().optional().default(false),
 });
 
 const updateWalletSchema = z.object({
   name: z.string().trim().min(1, 'Nama dompet wajib diisi.').max(60).optional(),
   type: walletTypeEnum.optional(),
   isLiquid: z.boolean().optional(),
+  isFamilyShared: z.boolean().optional(),
   isArchived: z.boolean().optional(),
 });
 
@@ -48,13 +50,26 @@ export async function walletRoutes(app: FastifyInstance) {
 
     const includeArchived = query.includeArchived === 'true';
     const userId = request.user!.id;
+    const householdId = request.user!.householdId;
 
     const wallets = await prisma.wallet.findMany({
       where: {
-        userId,
-        ...(includeArchived ? {} : { isArchived: false }),
+        OR: [
+          {
+            userId,
+            ...(includeArchived ? {} : { isArchived: false }),
+          },
+          {
+            isFamilyShared: true,
+            isArchived: false,
+            user: { householdId },
+          },
+        ],
       },
-      orderBy: [{ isArchived: 'asc' }, { createdAt: 'asc' }],
+      include: {
+        user: { select: { id: true, displayName: true } },
+      },
+      orderBy: [{ isArchived: 'asc' }, { isFamilyShared: 'desc' }, { createdAt: 'asc' }],
     });
 
     const totalsMap = await getWalletBalancesMap(
@@ -64,6 +79,7 @@ export async function walletRoutes(app: FastifyInstance) {
 
     let totalActiveBalance = 0n;
     let totalLiquidBalance = 0n;
+    let totalFamilySharedBalance = 0n;
 
     const items = wallets.map((w) => {
       const totals = totalsMap.get(w.id) ?? { incomeTotal: 0n, expenseTotal: 0n };
@@ -72,12 +88,16 @@ export async function walletRoutes(app: FastifyInstance) {
         incomeTotal: totals.incomeTotal,
         expenseTotal: totals.expenseTotal,
       });
+      const isOwner = w.userId === userId;
 
-      if (!w.isArchived) {
+      if (!w.isArchived && isOwner) {
         totalActiveBalance += balance;
         if (w.isLiquid) {
           totalLiquidBalance += balance;
         }
+      }
+      if (!w.isArchived && w.isFamilyShared) {
+        totalFamilySharedBalance += balance;
       }
 
       return {
@@ -87,6 +107,9 @@ export async function walletRoutes(app: FastifyInstance) {
         openingBalance: bigIntToNumber(w.openingBalance),
         balance: bigIntToNumber(balance),
         isLiquid: w.isLiquid,
+        isFamilyShared: w.isFamilyShared,
+        isOwner,
+        ownerName: w.user.displayName,
         isArchived: w.isArchived,
         createdAt: w.createdAt,
       };
@@ -96,6 +119,7 @@ export async function walletRoutes(app: FastifyInstance) {
       wallets: items,
       totalActiveBalance: bigIntToNumber(totalActiveBalance),
       totalLiquidBalance: bigIntToNumber(totalLiquidBalance),
+      totalFamilySharedBalance: bigIntToNumber(totalFamilySharedBalance),
     };
   });
 
@@ -111,6 +135,7 @@ export async function walletRoutes(app: FastifyInstance) {
         type: walletType,
         openingBalance: BigInt(body.openingBalance),
         isLiquid,
+        isFamilyShared: body.isFamilyShared ?? false,
       },
     });
 
@@ -122,6 +147,9 @@ export async function walletRoutes(app: FastifyInstance) {
         openingBalance: bigIntToNumber(wallet.openingBalance),
         balance: bigIntToNumber(wallet.openingBalance),
         isLiquid: wallet.isLiquid,
+        isFamilyShared: wallet.isFamilyShared,
+        isOwner: true,
+        ownerName: request.user!.displayName,
         isArchived: wallet.isArchived,
         createdAt: wallet.createdAt,
       },
@@ -144,6 +172,7 @@ export async function walletRoutes(app: FastifyInstance) {
         ...(body.name !== undefined ? { name: body.name } : {}),
         ...(body.type !== undefined ? { type: body.type as WalletType } : {}),
         ...(body.isLiquid !== undefined ? { isLiquid: body.isLiquid } : {}),
+        ...(body.isFamilyShared !== undefined ? { isFamilyShared: body.isFamilyShared } : {}),
         ...(body.isArchived !== undefined ? { isArchived: body.isArchived } : {}),
       },
     });
@@ -158,6 +187,9 @@ export async function walletRoutes(app: FastifyInstance) {
         openingBalance: bigIntToNumber(updated.openingBalance),
         balance: bigIntToNumber(balance),
         isLiquid: updated.isLiquid,
+        isFamilyShared: updated.isFamilyShared,
+        isOwner: true,
+        ownerName: request.user!.displayName,
         isArchived: updated.isArchived,
         createdAt: updated.createdAt,
       },

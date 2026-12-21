@@ -8,6 +8,7 @@ import { AdminUsersPage } from './pages/AdminUsersPage';
 import { BudgetsPage } from './pages/BudgetsPage';
 import { CategoriesPage } from './pages/CategoriesPage';
 import { DebtsPage } from './pages/DebtsPage';
+import { FamilyMonitorPage } from './pages/FamilyMonitorPage';
 import { ForceChangePasswordPage } from './pages/ForceChangePasswordPage';
 import { GoalsPage } from './pages/GoalsPage';
 import { HomePage } from './pages/HomePage';
@@ -37,7 +38,7 @@ export function App() {
             aria-hidden="true"
           />
           <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-            Memuat Keuangan Keluarga...
+            Memuat Kasaku...
           </p>
         </div>
       </main>
@@ -76,6 +77,7 @@ export function App() {
           <Route path="/notifikasi" element={<NotificationsPage />} />
           <Route path="/pindai-struk" element={<ScanReceiptPage />} />
           <Route path="/kategori" element={<CategoriesPage />} />
+          <Route path="/keluarga" element={<FamilyMonitorPage />} />
           <Route path="/pengaturan" element={<SettingsPage />} />
           {user.role === 'admin' && <Route path="/admin/anggota" element={<AdminUsersPage />} />}
           <Route path="*" element={<Navigate to="/" replace />} />

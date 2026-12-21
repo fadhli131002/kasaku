@@ -237,7 +237,10 @@ export function HomePage() {
                               selectedWalletId === w.id ? 'rgba(255,255,255,0.14)' : 'transparent',
                           }}
                         >
-                          <span className="truncate">{w.name}</span>
+                          <span className="truncate">
+                            {w.name}
+                            {w.isFamilyShared ? ' · Keluarga' : ''}
+                          </span>
                           <span className="tabular-nums shrink-0 font-semibold">
                             {formatRupiah(w.balance)}
                           </span>
@@ -562,8 +565,8 @@ export function HomePage() {
                       <p className="tabular-nums truncate text-base font-bold">
                         {formatRupiah(w.balance)}
                       </p>
-                      <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                        {WALLET_TYPE_LABELS[w.type]}
+                      <p className="truncate text-[11px]" style={{ color: w.isFamilyShared ? 'var(--accent)' : 'var(--text-secondary)' }}>
+                        {w.isFamilyShared ? 'Dana Keluarga' : WALLET_TYPE_LABELS[w.type]}
                       </p>
                     </div>
                   </Link>
@@ -713,7 +716,12 @@ export function HomePage() {
                         <div className="min-w-0">
                           <p className="truncate text-[15px] font-semibold">{trx.category.name}</p>
                           <p className="truncate text-xs" style={{ color: 'var(--text-secondary)' }}>
-                            {trx.wallet.name} · {formatShortDate(trx.occurredOn)}
+                            {trx.wallet.name}
+                            {trx.wallet.isFamilyShared ? ' · Dana Keluarga' : ''}
+                            {trx.recordedBy && !trx.recordedBy.isSelf
+                              ? ` · oleh ${trx.recordedBy.displayName}`
+                              : ''}{' '}
+                            · {formatShortDate(trx.occurredOn)}
                             {trx.note ? ` · ${trx.note}` : ''}
                           </p>
                         </div>

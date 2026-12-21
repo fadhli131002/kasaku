@@ -37,6 +37,7 @@ export function WalletsPage() {
   const [type, setType] = useState<WalletType>('bank');
   const [openingBalance, setOpeningBalance] = useState('0');
   const [isLiquid, setIsLiquid] = useState(true);
+  const [isFamilyShared, setIsFamilyShared] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
   const [targetBalance, setTargetBalance] = useState('');
@@ -68,6 +69,7 @@ export function WalletsPage() {
     setType('bank');
     setOpeningBalance('0');
     setIsLiquid(true);
+    setIsFamilyShared(false);
     setFormError(null);
     setFormOpen(true);
   };
@@ -78,6 +80,7 @@ export function WalletsPage() {
     setType(w.type);
     setOpeningBalance(String(w.openingBalance));
     setIsLiquid(w.isLiquid);
+    setIsFamilyShared(Boolean(w.isFamilyShared));
     setFormError(null);
     setFormOpen(true);
   };
@@ -95,7 +98,7 @@ export function WalletsPage() {
       if (editingWallet) {
         return apiRequest(`/wallets/${editingWallet.id}`, {
           method: 'PATCH',
-          body: JSON.stringify({ name: name.trim(), type, isLiquid }),
+          body: JSON.stringify({ name: name.trim(), type, isLiquid, isFamilyShared }),
         });
       }
       const parsedOpening = Number(openingBalance.replace(/[^\d-]/g, '') || '0');
@@ -106,6 +109,7 @@ export function WalletsPage() {
           type,
           openingBalance: Math.trunc(parsedOpening),
           isLiquid,
+          isFamilyShared,
         }),
       });
     },
@@ -238,6 +242,14 @@ export function WalletsPage() {
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <h2 className="truncate text-base font-semibold">{w.name}</h2>
+                        {w.isFamilyShared && (
+                          <span
+                            className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+                            style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                          >
+                            Dana Keluarga
+                          </span>
+                        )}
                         {w.isLiquid && (
                           <span
                             className="rounded-full px-2.5 py-0.5 text-[11px] font-medium"
@@ -257,32 +269,42 @@ export function WalletsPage() {
                       </div>
                       <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
                         {WALLET_TYPE_LABELS[w.type]}
+                        {w.isOwner === false && w.ownerName ? ` · Milik ${w.ownerName}` : ''}
                       </p>
                     </div>
                   </div>
 
                   <div className="flex items-center justify-between gap-3 sm:justify-end">
                     <p className="tabular-nums text-lg font-bold">{formatRupiah(w.balance)}</p>
-                    <div className="flex items-center gap-2">
-                      {!w.isArchived && (
+                    {w.isOwner !== false ? (
+                      <div className="flex items-center gap-2">
+                        {!w.isArchived && (
+                          <button
+                            type="button"
+                            onClick={() => openAdjust(w)}
+                            aria-label={`Sesuaikan saldo ${w.name}`}
+                            className="btn-secondary inline-flex items-center gap-1.5 px-3 text-xs"
+                          >
+                            <SlidersHorizontalIcon size={14} />
+                            <span>Sesuaikan</span>
+                          </button>
+                        )}
                         <button
                           type="button"
-                          onClick={() => openAdjust(w)}
-                          aria-label={`Sesuaikan saldo ${w.name}`}
-                          className="btn-secondary inline-flex items-center gap-1.5 px-3 text-xs"
+                          onClick={() => openEdit(w)}
+                          className="btn-secondary px-3 text-xs"
                         >
-                          <SlidersHorizontalIcon size={14} />
-                          <span>Sesuaikan</span>
+                          Ubah
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => openEdit(w)}
-                        className="btn-secondary px-3 text-xs"
+                      </div>
+                    ) : (
+                      <span
+                        className="rounded-full px-3 py-1 text-xs font-medium"
+                        style={{ backgroundColor: 'var(--bg-secondary)', color: 'var(--text-secondary)' }}
                       >
-                        Ubah
-                      </button>
-                    </div>
+                        Bersama
+                      </span>
+                    )}
                   </div>
                 </div>
               ))}
@@ -390,6 +412,21 @@ export function WalletsPage() {
               <strong className="block font-medium">Termasuk dana likuid</strong>
               <span className="text-xs" style={{ color: 'var(--text-secondary)' }}>
                 Dihitung dalam indikator Dana Darurat di Kesehatan Keuangan.
+              </span>
+            </span>
+          </label>
+
+          <label className="flex min-h-[44px] items-start gap-3 pt-1">
+            <input
+              type="checkbox"
+              checked={isFamilyShared}
+              onChange={(e) => setIsFamilyShared(e.target.checked)}
+              className="mt-1 h-4 w-4 accent-[#0066D6]"
+            />
+            <span className="text-sm">
+              <strong className="block font-medium">Tandai sebagai Dana Keluarga</strong>
+              <span className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                Anggota keluarga lain bisa melihat saldo dan ikut mencatat transaksi dari dompet ini.
               </span>
             </span>
           </label>

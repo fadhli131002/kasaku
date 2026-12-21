@@ -46,6 +46,7 @@ const DESKTOP_EXTRA_LINKS: NavItem[] = [
   { to: '/pindai-struk', label: 'Pindai Struk', icon: CameraIcon },
   { to: '/notifikasi', label: 'Notifikasi', icon: FilledBellIcon },
   { to: '/kategori', label: 'Kategori', icon: LayersIcon },
+  { to: '/keluarga', label: 'Pantau Keluarga', icon: UsersGroupIcon },
   { to: '/pengaturan', label: 'Pengaturan', icon: GearIcon },
 ];
 
@@ -101,6 +102,7 @@ export function AppShell() {
     '/notifikasi',
     '/pindai-struk',
     '/kategori',
+    '/keluarga',
     '/pengaturan',
     '/admin/anggota',
   ].some((p) => location.pathname.startsWith(p));

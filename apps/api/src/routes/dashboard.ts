@@ -1,5 +1,5 @@
 import { FastifyInstance } from 'fastify';
-import { DebtDirection, DebtStatus, GoalStatus, TransactionKind } from '@prisma/client';
+import { DebtDirection, DebtStatus, GoalStatus, TransactionKind, UserRole } from '@prisma/client';
 import { bigIntToNumber, calculateWalletBalance, getWalletBalancesMap } from '../lib/balance.js';
 import { formatDateOnly, getCurrentPeriodRange } from '../lib/period.js';
 import { prisma } from '../lib/prisma.js';
@@ -22,10 +22,12 @@ export async function dashboardRoutes(app: FastifyInstance) {
       activeGoals,
       activeDebts,
       healthSummary,
+      sharedWalletsOtherOwners,
+      sharedAdminCount,
     ] = await Promise.all([
       prisma.wallet.findMany({
         where: { userId: user.id, isArchived: false },
-        orderBy: { createdAt: 'asc' },
+        orderBy: [{ isFamilyShared: 'desc' }, { createdAt: 'asc' }],
       }),
       prisma.transaction.groupBy({
         by: ['kind'],
@@ -62,12 +64,19 @@ export async function dashboardRoutes(app: FastifyInstance) {
         where: { userId: user.id, month: period.monthKey },
       }),
       prisma.transaction.findMany({
-        where: { userId: user.id, deletedAt: null },
+        where: {
+          deletedAt: null,
+          OR: [
+            { userId: user.id },
+            { wallet: { isFamilyShared: true, user: { householdId: user.householdId } } },
+          ],
+        },
         orderBy: [{ occurredOn: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
         take: 5,
         include: {
-          wallet: { select: { id: true, name: true, type: true } },
+          wallet: { select: { id: true, name: true, type: true, isFamilyShared: true } },
           category: { select: { id: true, name: true, kind: true, isSystem: true } },
+          user: { select: { id: true, displayName: true } },
         },
       }),
       prisma.transaction.findFirst({
@@ -88,12 +97,33 @@ export async function dashboardRoutes(app: FastifyInstance) {
         include: { payments: { select: { amount: true } } },
       }),
       computeUserFinancialHealth(user),
+      prisma.wallet.findMany({
+        where: {
+          userId: { not: user.id },
+          isFamilyShared: true,
+          isArchived: false,
+          user: { householdId: user.householdId },
+        },
+        include: { user: { select: { displayName: true } } },
+        orderBy: { createdAt: 'asc' },
+      }),
+      user.role === UserRole.member
+        ? prisma.user.count({
+            where: {
+              householdId: user.householdId,
+              role: UserRole.admin,
+              isActive: true,
+              shareOverviewWithMembers: true,
+            },
+          })
+        : Promise.resolve(0),
     ]);
 
-    const balancesMap = await getWalletBalancesMap(
-      user.id,
-      wallets.map((w) => w.id)
-    );
+    const allVisibleWalletIds = [
+      ...wallets.map((w) => w.id),
+      ...sharedWalletsOtherOwners.map((w) => w.id),
+    ];
+    const balancesMap = await getWalletBalancesMap(user.id, allVisibleWalletIds);
 
     let totalActiveBalance = 0n;
     let totalLiquidBalance = 0n;
@@ -114,9 +144,33 @@ export async function dashboardRoutes(app: FastifyInstance) {
         name: w.name,
         type: w.type,
         isLiquid: w.isLiquid,
+        isFamilyShared: w.isFamilyShared,
+        isOwner: true,
+        ownerName: user.displayName,
         balance: bigIntToNumber(bal),
       };
     });
+
+    const sharedWalletSummaries = sharedWalletsOtherOwners.map((w) => {
+      const totals = balancesMap.get(w.id) ?? { incomeTotal: 0n, expenseTotal: 0n };
+      const bal = calculateWalletBalance({
+        openingBalance: w.openingBalance,
+        incomeTotal: totals.incomeTotal,
+        expenseTotal: totals.expenseTotal,
+      });
+      return {
+        id: w.id,
+        name: w.name,
+        type: w.type,
+        isLiquid: w.isLiquid,
+        isFamilyShared: true,
+        isOwner: false,
+        ownerName: w.user.displayName,
+        balance: bigIntToNumber(bal),
+      };
+    });
+
+    const allHomeWallets = [...walletSummaries, ...sharedWalletSummaries];
 
     let periodIncome = 0n;
     let periodExpense = 0n;
@@ -200,7 +254,8 @@ export async function dashboardRoutes(app: FastifyInstance) {
       totalActiveBalance: bigIntToNumber(totalActiveBalance),
       totalLiquidBalance: bigIntToNumber(totalLiquidBalance),
       activeWalletCount: wallets.length,
-      wallets: walletSummaries,
+      wallets: allHomeWallets,
+      canMonitorFamily: user.role === UserRole.admin || sharedAdminCount > 0,
       goalsTotalSaved,
       primaryGoal,
       debtsSummary: {
@@ -243,6 +298,11 @@ export async function dashboardRoutes(app: FastifyInstance) {
         receiptId: t.receiptId,
         wallet: t.wallet,
         category: t.category,
+        recordedBy: {
+          id: t.user.id,
+          displayName: t.user.displayName,
+          isSelf: t.user.id === user.id,
+        },
       })),
     };
   });

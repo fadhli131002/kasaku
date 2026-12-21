@@ -35,6 +35,7 @@ export function SettingsPage() {
   const [displayName, setDisplayName] = useState(user?.displayName ?? '');
   const [periodStartDay, setPeriodStartDay] = useState(user?.periodStartDay ?? 1);
   const [budgetThreshold, setBudgetThreshold] = useState(user?.budgetWarningThreshold ?? 80);
+  const [shareOverview, setShareOverview] = useState(Boolean(user?.shareOverviewWithMembers));
 
   const [pwSheetOpen, setPwSheetOpen] = useState(false);
   const [currentPassword, setCurrentPassword] = useState('');
@@ -60,6 +61,7 @@ export function SettingsPage() {
           displayName: displayName.trim(),
           periodStartDay,
           budgetWarningThreshold: budgetThreshold,
+          ...(user?.role === 'admin' ? { shareOverviewWithMembers: shareOverview } : {}),
         }),
       }),
     onSuccess: async () => {
@@ -222,6 +224,26 @@ export function SettingsPage() {
             {periodExample} Berlaku seragam pada Beranda, Anggaran, Laporan Bulanan, dan Kesehatan
             Keuangan.
           </p>
+
+          {user?.role === 'admin' && (
+            <label className="surface-tile flex min-h-[52px] items-start gap-3 p-3.5">
+              <input
+                type="checkbox"
+                checked={shareOverview}
+                onChange={(e) => setShareOverview(e.target.checked)}
+                className="mt-1 h-4 w-4 accent-[#0066D6]"
+              />
+              <span className="text-sm">
+                <strong className="block font-semibold">
+                  Tampilkan keuangan Admin ke anggota keluarga
+                </strong>
+                <span className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                  Jika aktif, anggota bisa melihat semua dompet, saldo, dan riwayat transaksi Anda
+                  (hanya lihat) di menu Pantau Keluarga.
+                </span>
+              </span>
+            </label>
+          )}
 
           <button
             type="button"

@@ -1,4 +1,5 @@
 import { FastifyInstance } from 'fastify';
+import { UserRole } from '@prisma/client';
 import { z } from 'zod';
 import { LOGIN_LOCKOUT_MINUTES, LOGIN_MAX_ATTEMPTS } from '../config.js';
 import { AppError } from '../lib/errors.js';
@@ -29,6 +30,7 @@ const updateProfileSchema = z.object({
   displayName: z.string().trim().min(1, 'Nama tampilan wajib diisi.').max(80).optional(),
   periodStartDay: z.number().int().min(1).max(28).optional(),
   budgetWarningThreshold: z.number().int().min(50).max(99).optional(),
+  shareOverviewWithMembers: z.boolean().optional(),
 });
 
 export async function authRoutes(app: FastifyInstance) {
@@ -117,6 +119,7 @@ export async function authRoutes(app: FastifyInstance) {
           mustChangePassword: user.mustChangePassword,
           periodStartDay: user.periodStartDay,
           budgetWarningThreshold: user.budgetWarningThreshold,
+          shareOverviewWithMembers: user.shareOverviewWithMembers,
         },
       };
     }
@@ -141,6 +144,7 @@ export async function authRoutes(app: FastifyInstance) {
         mustChangePassword: user.mustChangePassword,
         periodStartDay: user.periodStartDay,
         budgetWarningThreshold: user.budgetWarningThreshold,
+        shareOverviewWithMembers: user.shareOverviewWithMembers,
       },
     };
   });
@@ -186,6 +190,7 @@ export async function authRoutes(app: FastifyInstance) {
 
   app.patch('/auth/profile', { preHandler: [requireAuthCompleted] }, async (request) => {
     const body = updateProfileSchema.parse(request.body);
+    const isAdmin = request.user!.role === UserRole.admin;
     const updated = await prisma.user.update({
       where: { id: request.user!.id },
       data: {
@@ -193,6 +198,9 @@ export async function authRoutes(app: FastifyInstance) {
         ...(body.periodStartDay !== undefined ? { periodStartDay: body.periodStartDay } : {}),
         ...(body.budgetWarningThreshold !== undefined
           ? { budgetWarningThreshold: body.budgetWarningThreshold }
+          : {}),
+        ...(isAdmin && body.shareOverviewWithMembers !== undefined
+          ? { shareOverviewWithMembers: body.shareOverviewWithMembers }
           : {}),
       },
       select: {
@@ -203,6 +211,7 @@ export async function authRoutes(app: FastifyInstance) {
         mustChangePassword: true,
         periodStartDay: true,
         budgetWarningThreshold: true,
+        shareOverviewWithMembers: true,
       },
     });
 

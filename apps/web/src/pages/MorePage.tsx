@@ -69,6 +69,15 @@ export function MorePage() {
       icon: LayersIcon,
     },
     {
+      to: '/keluarga',
+      title: 'Pantau Keluarga',
+      desc:
+        user?.role === 'admin'
+          ? 'Pantau saldo & transaksi anggota keluarga serta atur visibilitas akun Admin.'
+          : 'Lihat keuangan Admin jika dibagikan ke anggota keluarga.',
+      icon: UsersGroupIcon,
+    },
+    {
       to: '/pengaturan',
       title: 'Pengaturan',
       desc: 'Profil, kata sandi, kunci PIN, tema, awal periode, dan template.',

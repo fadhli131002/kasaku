@@ -570,4 +570,123 @@ describe('API integration & user data isolation (PRD 9.5 & 9.6)', () => {
     expect(pdfRes.headers['content-type']).toContain('application/pdf');
     expect(pdfRes.rawPayload.subarray(0, 4).toString('ascii')).toBe('%PDF');
   });
+
+  it('supports Dana Keluarga shared wallets, Admin always monitoring members, and toggleable Admin visibility', async () => {
+    const today = new Date().toISOString().slice(0, 10);
+
+    // 1. Admin creates a "Dana Keluarga" shared wallet with Rp 1.000.000
+    const createShared = await app.inject({
+      method: 'POST',
+      url: '/api/v1/wallets',
+      headers: { cookie: cookieA },
+      payload: {
+        name: 'Dompet Belanja Keluarga',
+        type: 'bank',
+        openingBalance: 1_000_000,
+        isLiquid: true,
+        isFamilyShared: true,
+      },
+    });
+    expect(createShared.statusCode).toBe(201);
+    const sharedWalletId = createShared.json().wallet.id;
+    expect(createShared.json().wallet.isFamilyShared).toBe(true);
+
+    // 2. Member B sees the shared wallet in GET /wallets, but NOT Admin's private wallets
+    const walletsB = await app.inject({
+      method: 'GET',
+      url: '/api/v1/wallets',
+      headers: { cookie: cookieB },
+    });
+    const listB = walletsB.json().wallets as Array<{ id: string; name: string; isFamilyShared: boolean; isOwner: boolean; balance: number }>;
+    const sharedInB = listB.find((w) => w.id === sharedWalletId);
+    expect(sharedInB).toBeDefined();
+    expect(sharedInB?.isFamilyShared).toBe(true);
+    expect(sharedInB?.isOwner).toBe(false);
+    expect(sharedInB?.balance).toBe(1_000_000);
+    // Private admin wallets must NOT leak to Member B
+    expect(listB.some((w) => w.name === 'Dompet Pribadi A')).toBe(false);
+
+    // 3. Member B records an expense of Rp 150.000 on the shared Dana Keluarga wallet
+    const catsB = await app.inject({
+      method: 'GET',
+      url: '/api/v1/categories?kind=expense',
+      headers: { cookie: cookieB },
+    });
+    const catBId = catsB.json().categories[0].id;
+
+    const memberSpend = await app.inject({
+      method: 'POST',
+      url: '/api/v1/transactions',
+      headers: { cookie: cookieB },
+      payload: {
+        kind: 'expense',
+        amount: 150_000,
+        occurredOn: today,
+        walletId: sharedWalletId,
+        categoryId: catBId,
+        note: 'Belanja sayur mingguan',
+      },
+    });
+    expect(memberSpend.statusCode).toBe(201);
+
+    // Both Admin A and Member B see synchronized shared wallet balance = 850.000
+    const walletsAAfter = await app.inject({
+      method: 'GET',
+      url: '/api/v1/wallets',
+      headers: { cookie: cookieA },
+    });
+    const sharedInA = (walletsAAfter.json().wallets as Array<{ id: string; balance: number }>).find(
+      (w) => w.id === sharedWalletId
+    );
+    expect(sharedInA?.balance).toBe(850_000);
+
+    // 4. Admin can ALWAYS monitor Member B's transactions & overview
+    const adminList = await app.inject({
+      method: 'GET',
+      url: '/api/v1/family/accessible-members',
+      headers: { cookie: cookieA },
+    });
+    expect(adminList.statusCode).toBe(200);
+    const memberEntry = (adminList.json().members as Array<{ id: string }>).find((m) => m.id === userBId);
+    expect(memberEntry).toBeDefined();
+
+    const adminMonitorB = await app.inject({
+      method: 'GET',
+      url: `/api/v1/family/members/${userBId}/overview`,
+      headers: { cookie: cookieA },
+    });
+    expect(adminMonitorB.statusCode).toBe(200);
+    expect(
+      (adminMonitorB.json().transactions as Array<{ note: string }>).some(
+        (t) => t.note === 'Belanja sayur mingguan'
+      )
+    ).toBe(true);
+
+    // 5. Member B CANNOT monitor Admin A while shareOverviewWithMembers is false (default)
+    const memberBlocked = await app.inject({
+      method: 'GET',
+      url: `/api/v1/family/members/${userAId}/overview`,
+      headers: { cookie: cookieB },
+    });
+    expect(memberBlocked.statusCode).toBe(403);
+
+    // 6. Admin toggles shareOverviewWithMembers = true -> Member B can now view Admin's overview!
+    const toggleOn = await app.inject({
+      method: 'PATCH',
+      url: '/api/v1/auth/profile',
+      headers: { cookie: cookieA },
+      payload: { shareOverviewWithMembers: true },
+    });
+    expect(toggleOn.statusCode).toBe(200);
+    expect(toggleOn.json().user.shareOverviewWithMembers).toBe(true);
+
+    const memberAllowed = await app.inject({
+      method: 'GET',
+      url: `/api/v1/family/members/${userAId}/overview`,
+      headers: { cookie: cookieB },
+    });
+    expect(memberAllowed.statusCode).toBe(200);
+    expect(memberAllowed.json().member.id).toBe(userAId);
+    expect(memberAllowed.json().wallets.length).toBeGreaterThanOrEqual(1);
+  });
 });

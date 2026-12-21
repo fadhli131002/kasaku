@@ -65,6 +65,7 @@ export interface UserProfile {
   mustChangePassword: boolean;
   periodStartDay: number;
   budgetWarningThreshold: number;
+  shareOverviewWithMembers?: boolean;
 }
 
 export interface AdminUserItem {
@@ -86,6 +87,9 @@ export interface WalletItem {
   openingBalance: number;
   balance: number;
   isLiquid: boolean;
+  isFamilyShared?: boolean;
+  isOwner?: boolean;
+  ownerName?: string;
   isArchived: boolean;
   createdAt: string;
 }
@@ -113,8 +117,9 @@ export interface TransactionItem {
   receiptId?: string | null;
   createdAt?: string;
   updatedAt?: string;
-  wallet: { id: string; name: string; type: string };
+  wallet: { id: string; name: string; type: string; isFamilyShared?: boolean };
   category: { id: string; name: string; kind: string; isSystem: boolean };
+  recordedBy?: { id: string; displayName: string; isSelf: boolean };
 }
 
 export interface TemplateItem {
@@ -139,11 +144,15 @@ export interface DashboardSummary {
   totalActiveBalance: number;
   totalLiquidBalance: number;
   activeWalletCount: number;
+  canMonitorFamily?: boolean;
   wallets: {
     id: string;
     name: string;
     type: WalletType;
     isLiquid: boolean;
+    isFamilyShared?: boolean;
+    isOwner?: boolean;
+    ownerName?: string;
     balance: number;
   }[];
   goalsTotalSaved: number;

@@ -66,24 +66,29 @@ function decodeCursor(raw: string): CursorPayload | null {
   }
 }
 
-function serializeTransaction(t: {
-  id: string;
-  walletId: string;
-  categoryId: string;
-  kind: TransactionKind;
-  amount: bigint;
-  occurredOn: Date;
-  note: string;
-  isAdjustment: boolean;
-  transferPairId: string | null;
-  clientId: string | null;
-  receiptId: string | null;
-  deletedAt: Date | null;
-  createdAt: Date;
-  updatedAt: Date;
-  wallet: { id: string; name: string; type: string };
-  category: { id: string; name: string; kind: string; isSystem: boolean };
-}) {
+function serializeTransaction(
+  t: {
+    id: string;
+    userId: string;
+    walletId: string;
+    categoryId: string;
+    kind: TransactionKind;
+    amount: bigint;
+    occurredOn: Date;
+    note: string;
+    isAdjustment: boolean;
+    transferPairId: string | null;
+    clientId: string | null;
+    receiptId: string | null;
+    deletedAt: Date | null;
+    createdAt: Date;
+    updatedAt: Date;
+    wallet: { id: string; name: string; type: string; isFamilyShared?: boolean };
+    category: { id: string; name: string; kind: string; isSystem: boolean };
+    user?: { id: string; displayName: string };
+  },
+  currentUserId?: string
+) {
   return {
     id: t.id,
     walletId: t.walletId,
@@ -100,6 +105,13 @@ function serializeTransaction(t: {
     updatedAt: t.updatedAt.toISOString(),
     wallet: t.wallet,
     category: t.category,
+    recordedBy: t.user
+      ? {
+          id: t.user.id,
+          displayName: t.user.displayName,
+          isSelf: currentUserId ? t.user.id === currentUserId : true,
+        }
+      : undefined,
   };
 }
 
@@ -107,28 +119,30 @@ export async function transactionRoutes(app: FastifyInstance) {
   app.get('/transactions', { preHandler: [requireAuthCompleted] }, async (request) => {
     const query = listQuerySchema.parse(request.query);
     const userId = request.user!.id;
+    const householdId = request.user!.householdId;
 
-    const where: Prisma.TransactionWhereInput = {
-      userId,
-      deletedAt: null,
-      ...(query.walletId ? { walletId: query.walletId } : {}),
-      ...(query.categoryId ? { categoryId: query.categoryId } : {}),
-      ...(query.kind ? { kind: query.kind as TransactionKind } : {}),
+    const accessFilter: Prisma.TransactionWhereInput = {
+      OR: [
+        { userId },
+        {
+          wallet: {
+            isFamilyShared: true,
+            user: { householdId },
+          },
+        },
+      ],
     };
 
-    if (query.from || query.to) {
-      where.occurredOn = {
-        ...(query.from ? { gte: parseDateOnly(query.from) } : {}),
-        ...(query.to ? { lte: parseDateOnly(query.to) } : {}),
-      };
-    }
+    const andConditions: Prisma.TransactionWhereInput[] = [accessFilter];
 
     if (query.search) {
-      where.OR = [
-        { note: { contains: query.search, mode: 'insensitive' } },
-        { category: { name: { contains: query.search, mode: 'insensitive' } } },
-        { wallet: { name: { contains: query.search, mode: 'insensitive' } } },
-      ];
+      andConditions.push({
+        OR: [
+          { note: { contains: query.search, mode: 'insensitive' } },
+          { category: { name: { contains: query.search, mode: 'insensitive' } } },
+          { wallet: { name: { contains: query.search, mode: 'insensitive' } } },
+        ],
+      });
     }
 
     if (query.cursor) {
@@ -138,23 +152,39 @@ export async function transactionRoutes(app: FastifyInstance) {
       }
       const cDate = parseDateOnly(c.occurredOn);
       const cCreated = new Date(c.createdAt);
-      const cursorCondition: Prisma.TransactionWhereInput = {
+      andConditions.push({
         OR: [
           { occurredOn: { lt: cDate } },
           { occurredOn: cDate, createdAt: { lt: cCreated } },
           { occurredOn: cDate, createdAt: cCreated, id: { lt: c.id } },
         ],
-      };
-      where.AND = Array.isArray(where.AND) ? [...where.AND, cursorCondition] : [cursorCondition];
+      });
     }
+
+    const where: Prisma.TransactionWhereInput = {
+      deletedAt: null,
+      AND: andConditions,
+      ...(query.walletId ? { walletId: query.walletId } : {}),
+      ...(query.categoryId ? { categoryId: query.categoryId } : {}),
+      ...(query.kind ? { kind: query.kind as TransactionKind } : {}),
+      ...(query.from || query.to
+        ? {
+            occurredOn: {
+              ...(query.from ? { gte: parseDateOnly(query.from) } : {}),
+              ...(query.to ? { lte: parseDateOnly(query.to) } : {}),
+            },
+          }
+        : {}),
+    };
 
     const rows = await prisma.transaction.findMany({
       where,
       take: query.limit + 1,
       orderBy: [{ occurredOn: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
       include: {
-        wallet: { select: { id: true, name: true, type: true } },
+        wallet: { select: { id: true, name: true, type: true, isFamilyShared: true } },
         category: { select: { id: true, name: true, kind: true, isSystem: true } },
+        user: { select: { id: true, displayName: true } },
       },
     });
 
@@ -172,7 +202,7 @@ export async function transactionRoutes(app: FastifyInstance) {
         : null;
 
     return {
-      transactions: slice.map(serializeTransaction),
+      transactions: slice.map((r) => serializeTransaction(r, userId)),
       nextCursor,
     };
   });
@@ -270,8 +300,15 @@ export async function transactionRoutes(app: FastifyInstance) {
       }
     }
 
+    const householdId = request.user!.householdId;
     const [wallet, category] = await Promise.all([
-      prisma.wallet.findFirst({ where: { id: body.walletId, userId, isArchived: false } }),
+      prisma.wallet.findFirst({
+        where: {
+          id: body.walletId,
+          isArchived: false,
+          OR: [{ userId }, { isFamilyShared: true, user: { householdId } }],
+        },
+      }),
       prisma.category.findFirst({
         where: { id: body.categoryId, userId, isArchived: false, isSystem: false },
       }),
@@ -331,8 +368,14 @@ export async function transactionRoutes(app: FastifyInstance) {
     const nextWalletId = body.walletId ?? existing.walletId;
     const nextCategoryId = body.categoryId ?? existing.categoryId;
 
+    const householdId = request.user!.householdId;
     const [wallet, category] = await Promise.all([
-      prisma.wallet.findFirst({ where: { id: nextWalletId, userId } }),
+      prisma.wallet.findFirst({
+        where: {
+          id: nextWalletId,
+          OR: [{ userId }, { isFamilyShared: true, user: { householdId } }],
+        },
+      }),
       prisma.category.findFirst({ where: { id: nextCategoryId, userId, isSystem: false } }),
     ]);
 

@@ -353,8 +353,15 @@ export async function receiptRoutes(app: FastifyInstance) {
       throw new AppError(404, 'NOT_FOUND', 'Data struk tidak ditemukan.');
     }
 
+    const householdId = request.user!.householdId;
     const [wallet, category] = await Promise.all([
-      prisma.wallet.findFirst({ where: { id: body.walletId, userId, isArchived: false } }),
+      prisma.wallet.findFirst({
+        where: {
+          id: body.walletId,
+          isArchived: false,
+          OR: [{ userId }, { isFamilyShared: true, user: { householdId } }],
+        },
+      }),
       prisma.category.findFirst({
         where: { id: body.categoryId, userId, isArchived: false, isSystem: false },
       }),

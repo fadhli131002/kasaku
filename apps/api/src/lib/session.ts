@@ -69,6 +69,7 @@ export async function lookupAndRefreshSession(rawToken: string, reply: FastifyRe
           mustChangePassword: true,
           periodStartDay: true,
           budgetWarningThreshold: true,
+          shareOverviewWithMembers: true,
           createdAt: true,
         },
       },

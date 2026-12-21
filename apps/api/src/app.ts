@@ -13,6 +13,7 @@ import { categoryRoutes } from './routes/categories.js';
 import { dashboardRoutes } from './routes/dashboard.js';
 import { debtRoutes } from './routes/debts.js';
 import { exportRoutes } from './routes/exports.js';
+import { familyRoutes } from './routes/family.js';
 import { goalRoutes } from './routes/goals.js';
 import { healthRoutes } from './routes/health.js';
 import { notificationRoutes } from './routes/notifications.js';
@@ -88,6 +89,7 @@ export async function buildApp(options: { logger?: boolean } = {}) {
       await api.register(reportRoutes);
       await api.register(healthRoutes);
       await api.register(exportRoutes);
+      await api.register(familyRoutes);
       await api.register(receiptRoutes);
       await api.register(dashboardRoutes);
     },

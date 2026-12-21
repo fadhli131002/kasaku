@@ -22,12 +22,18 @@ export async function getWalletBalancesMap(
   userId: string,
   walletIds?: string[]
 ): Promise<Map<string, { incomeTotal: bigint; expenseTotal: bigint }>> {
+  if (walletIds && walletIds.length === 0) {
+    return new Map();
+  }
+
+  // When explicit walletIds are passed, aggregate all non-deleted transactions
+  // belonging to those wallets so shared "Dana Keluarga" wallets reflect
+  // transactions recorded by both owner and household members accurately.
   const grouped = await prisma.transaction.groupBy({
     by: ['walletId', 'kind'],
     where: {
-      userId,
       deletedAt: null,
-      ...(walletIds ? { walletId: { in: walletIds } } : {}),
+      ...(walletIds ? { walletId: { in: walletIds } } : { userId }),
     },
     _sum: {
       amount: true,

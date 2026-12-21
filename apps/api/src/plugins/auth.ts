@@ -14,6 +14,7 @@ export interface AuthUser {
   mustChangePassword: boolean;
   periodStartDay: number;
   budgetWarningThreshold: number;
+  shareOverviewWithMembers: boolean;
   createdAt: Date;
 }
 

@@ -452,6 +452,10 @@ export function TransactionsPage() {
                             </div>
                             <p className="truncate text-xs" style={{ color: 'var(--text-secondary)' }}>
                               {trx.wallet.name}
+                              {trx.wallet.isFamilyShared ? ' · Dana Keluarga' : ''}
+                              {trx.recordedBy && !trx.recordedBy.isSelf
+                                ? ` · oleh ${trx.recordedBy.displayName}`
+                                : ''}
                               {trx.note ? ` · ${trx.note}` : ''}
                             </p>
                           </div>
@@ -499,7 +503,8 @@ export function TransactionsPage() {
         onClose={() => setSelectedTrx(null)}
         title="Detail Transaksi"
         footer={
-          selectedTrx && (
+          selectedTrx &&
+          selectedTrx.recordedBy?.isSelf !== false && (
             <div className="flex items-center gap-3">
               {!selectedTrx.isAdjustment && (
                 <button
