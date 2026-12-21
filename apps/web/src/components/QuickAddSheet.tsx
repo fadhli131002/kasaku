@@ -46,6 +46,8 @@ export function QuickAddSheet({
   const navigate = useNavigate();
 
   const [kind, setKind] = useState<'expense' | 'income' | 'transfer'>(initialKind);
+  const [transferScope, setTransferScope] = useState<'self' | 'family'>('self');
+  const [targetMemberId, setTargetMemberId] = useState('');
   const [amountStr, setAmountStr] = useState('');
   const [categoryId, setCategoryId] = useState('');
   const [walletId, setWalletId] = useState('');
@@ -92,6 +94,27 @@ export function QuickAddSheet({
     enabled: open && isOnline && !editingTransaction,
   });
 
+  const transferTargetsQuery = useQuery({
+    queryKey: ['family-transfer-targets'],
+    queryFn: () =>
+      apiRequest<{
+        members: {
+          id: string;
+          username: string;
+          displayName: string;
+          role: 'admin' | 'member';
+          wallets: {
+            id: string;
+            name: string;
+            institution: string | null;
+            type: string;
+            isFamilyShared: boolean;
+          }[];
+        }[];
+      }>('/family/transfer-targets'),
+    enabled: open && isOnline && !editingTransaction && kind === 'transfer',
+  });
+
   // Load offline cached metadata if offline or queries empty
   useEffect(() => {
     if (!open || !user) return;
@@ -130,6 +153,12 @@ export function QuickAddSheet({
   }, [open, initialKind, editingTransaction, summaryData?.defaultWalletId]);
 
   const activeWallets = walletsQuery.data?.wallets ?? cachedMeta?.wallets ?? [];
+  const ownActiveWallets = useMemo(
+    () => activeWallets.filter((w) => w.isOwner !== false),
+    [activeWallets]
+  );
+  const familyTargets = transferTargetsQuery.data?.members ?? [];
+  const selectedFamilyMember = familyTargets.find((m) => m.id === targetMemberId) ?? familyTargets[0];
   const allCategories = categoriesQuery.data?.categories ?? cachedMeta?.categories ?? [];
 
   useEffect(() => {
@@ -137,11 +166,30 @@ export function QuickAddSheet({
     if (!walletId && activeWallets.length > 0) {
       setWalletId(summaryData?.defaultWalletId || activeWallets[0].id);
     }
-    if (!toWalletId && activeWallets.length > 1) {
-      const other = activeWallets.find((w) => w.id !== (walletId || activeWallets[0].id));
-      if (other) setToWalletId(other.id);
+    if (transferScope === 'self') {
+      if ((!toWalletId || !ownActiveWallets.some((w) => w.id === toWalletId)) && ownActiveWallets.length > 1) {
+        const other = ownActiveWallets.find((w) => w.id !== (walletId || ownActiveWallets[0].id));
+        if (other) setToWalletId(other.id);
+      }
+    } else if (transferScope === 'family' && familyTargets.length > 0) {
+      const m = familyTargets.find((x) => x.id === targetMemberId) ?? familyTargets[0];
+      if (!targetMemberId && m) setTargetMemberId(m.id);
+      if (m && m.wallets.length > 0 && !m.wallets.some((w) => w.id === toWalletId)) {
+        setToWalletId(m.wallets[0].id);
+      }
     }
-  }, [open, editingTransaction, walletId, toWalletId, activeWallets, summaryData?.defaultWalletId]);
+  }, [
+    open,
+    editingTransaction,
+    walletId,
+    toWalletId,
+    activeWallets,
+    ownActiveWallets,
+    summaryData?.defaultWalletId,
+    transferScope,
+    familyTargets,
+    targetMemberId,
+  ]);
 
   const filteredCategories = useMemo(
     () => (kind === 'transfer' ? [] : allCategories.filter((c) => c.kind === kind)),
@@ -216,6 +264,9 @@ export function QuickAddSheet({
       queryClient.invalidateQueries({ queryKey: ['templates'] }),
       queryClient.invalidateQueries({ queryKey: ['budgets'] }),
       queryClient.invalidateQueries({ queryKey: ['monthly-report'] }),
+      queryClient.invalidateQueries({ queryKey: ['family-accessible-members'] }),
+      queryClient.invalidateQueries({ queryKey: ['family-report'] }),
+      queryClient.invalidateQueries({ queryKey: ['family-member-overview'] }),
     ]);
   };
 
@@ -229,21 +280,36 @@ export function QuickAddSheet({
 
       if (kind === 'transfer') {
         if (!toWalletId) throw new Error('Pilih dompet tujuan transfer.');
-        if (walletId === toWalletId) {
-          throw new Error('Dompet asal dan dompet tujuan harus berbeda.');
-        }
         const adminFee = Math.max(0, Math.trunc(Number(adminFeeStr.replace(/[^\d]/g, '') || '0')));
-        await apiRequest('/transactions/transfer', {
-          method: 'POST',
-          body: JSON.stringify({
-            fromWalletId: walletId,
-            toWalletId,
-            amount: numericAmount,
-            adminFee,
-            occurredOn,
-            note,
-          }),
-        });
+
+        if (transferScope === 'family') {
+          await apiRequest('/transactions/family-transfer', {
+            method: 'POST',
+            body: JSON.stringify({
+              fromWalletId: walletId,
+              toWalletId,
+              amount: numericAmount,
+              adminFee,
+              occurredOn,
+              note,
+            }),
+          });
+        } else {
+          if (walletId === toWalletId) {
+            throw new Error('Dompet asal dan dompet tujuan harus berbeda.');
+          }
+          await apiRequest('/transactions/transfer', {
+            method: 'POST',
+            body: JSON.stringify({
+              fromWalletId: walletId,
+              toWalletId,
+              amount: numericAmount,
+              adminFee,
+              occurredOn,
+              note,
+            }),
+          });
+        }
         return {
           transaction: null as TransactionItem | null,
           isEdit: false,
@@ -625,35 +691,103 @@ export function QuickAddSheet({
           )}
         </div>
         ) : (
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label
-                htmlFor="quick-to-wallet"
-                className="mb-1 block text-xs font-medium"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                Dompet Tujuan
-              </label>
-              <SelectField
-                id="quick-to-wallet"
-                label="Dompet Tujuan"
-                value={toWalletId}
-                onChange={setToWalletId}
-                placeholder="Pilih dompet tujuan"
-                options={activeWallets.map((w) => ({
-                  value: w.id,
-                  label: w.name,
-                  meta: formatRupiah(w.balance),
-                }))}
+          <div className="space-y-3">
+            {familyTargets.length > 0 && (
+              <SegmentedControl
+                layoutId="transfer-scope-pill"
+                ariaLabel="Tujuan transfer"
+                variant="obsidian"
+                value={transferScope}
+                onChange={(next) => {
+                  setTransferScope(next);
+                  setToWalletId('');
+                }}
+                options={[
+                  { value: 'self', label: 'Dompet Sendiri' },
+                  { value: 'family', label: 'Kirim ke Anggota' },
+                ]}
               />
-            </div>
+            )}
+
+            {transferScope === 'family' && familyTargets.length > 0 ? (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="quick-target-member"
+                    className="mb-1 block text-xs font-medium"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
+                    Anggota Penerima
+                  </label>
+                  <SelectField
+                    id="quick-target-member"
+                    label="Anggota Penerima"
+                    value={selectedFamilyMember?.id ?? ''}
+                    onChange={(mId) => {
+                      setTargetMemberId(mId);
+                      const m = familyTargets.find((x) => x.id === mId);
+                      setToWalletId(m?.wallets[0]?.id ?? '');
+                    }}
+                    options={familyTargets.map((m) => ({
+                      value: m.id,
+                      label: m.displayName,
+                      meta: `@${m.username}`,
+                    }))}
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="quick-to-wallet"
+                    className="mb-1 block text-xs font-medium"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
+                    Rekening / Dompet Tujuan
+                  </label>
+                  <SelectField
+                    id="quick-to-wallet"
+                    label="Rekening / Dompet Tujuan"
+                    value={toWalletId}
+                    onChange={setToWalletId}
+                    placeholder="Pilih rekening anggota"
+                    options={(selectedFamilyMember?.wallets ?? []).map((w) => ({
+                      value: w.id,
+                      label: w.name,
+                      meta: w.institution ?? undefined,
+                    }))}
+                  />
+                </div>
+              </div>
+            ) : (
+              <div>
+                <label
+                  htmlFor="quick-to-wallet"
+                  className="mb-1 block text-xs font-medium"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  Dompet Tujuan
+                </label>
+                <SelectField
+                  id="quick-to-wallet"
+                  label="Dompet Tujuan"
+                  value={toWalletId}
+                  onChange={setToWalletId}
+                  placeholder="Pilih dompet tujuan"
+                  options={ownActiveWallets.map((w) => ({
+                    value: w.id,
+                    label: w.institution ? `${w.name} (${w.institution})` : w.name,
+                    meta: formatRupiah(w.balance),
+                  }))}
+                />
+              </div>
+            )}
+
             <div>
               <label
                 htmlFor="quick-admin-fee"
                 className="mb-1 block text-xs font-medium"
                 style={{ color: 'var(--text-secondary)' }}
               >
-                Biaya Admin (opsional, Rp)
+                Biaya Admin Bank (opsional, Rp)
               </label>
               <RupiahInput
                 id="quick-admin-fee"

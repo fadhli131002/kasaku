@@ -17,6 +17,7 @@ const walletTypeEnum = z.enum(['cash', 'bank', 'ewallet', 'other']);
 
 const createWalletSchema = z.object({
   name: z.string().trim().min(1, 'Nama dompet wajib diisi.').max(60),
+  institution: z.string().trim().max(40).optional().nullable(),
   type: walletTypeEnum,
   openingBalance: z.number().int('Saldo awal harus berupa bilangan bulat Rupiah.').default(0),
   isLiquid: z.boolean().optional(),
@@ -25,6 +26,7 @@ const createWalletSchema = z.object({
 
 const updateWalletSchema = z.object({
   name: z.string().trim().min(1, 'Nama dompet wajib diisi.').max(60).optional(),
+  institution: z.string().trim().max(40).optional().nullable(),
   type: walletTypeEnum.optional(),
   isLiquid: z.boolean().optional(),
   isFamilyShared: z.boolean().optional(),
@@ -103,6 +105,7 @@ export async function walletRoutes(app: FastifyInstance) {
       return {
         id: w.id,
         name: w.name,
+        institution: w.institution ?? null,
         type: w.type,
         openingBalance: bigIntToNumber(w.openingBalance),
         balance: bigIntToNumber(balance),
@@ -132,6 +135,7 @@ export async function walletRoutes(app: FastifyInstance) {
       data: {
         userId: request.user!.id,
         name: body.name,
+        institution: body.institution?.trim() || null,
         type: walletType,
         openingBalance: BigInt(body.openingBalance),
         isLiquid,
@@ -143,6 +147,7 @@ export async function walletRoutes(app: FastifyInstance) {
       wallet: {
         id: wallet.id,
         name: wallet.name,
+        institution: wallet.institution ?? null,
         type: wallet.type,
         openingBalance: bigIntToNumber(wallet.openingBalance),
         balance: bigIntToNumber(wallet.openingBalance),
@@ -170,6 +175,7 @@ export async function walletRoutes(app: FastifyInstance) {
       where: { id: existing.id },
       data: {
         ...(body.name !== undefined ? { name: body.name } : {}),
+        ...(body.institution !== undefined ? { institution: body.institution?.trim() || null } : {}),
         ...(body.type !== undefined ? { type: body.type as WalletType } : {}),
         ...(body.isLiquid !== undefined ? { isLiquid: body.isLiquid } : {}),
         ...(body.isFamilyShared !== undefined ? { isFamilyShared: body.isFamilyShared } : {}),
@@ -183,6 +189,7 @@ export async function walletRoutes(app: FastifyInstance) {
       wallet: {
         id: updated.id,
         name: updated.name,
+        institution: updated.institution ?? null,
         type: updated.type,
         openingBalance: bigIntToNumber(updated.openingBalance),
         balance: bigIntToNumber(balance),

@@ -17,6 +17,20 @@ import {
   WalletIcon,
 } from '../components/icons';
 
+const BANK_PRESETS = [
+  'BCA',
+  'Mandiri',
+  'BRI',
+  'BNI',
+  'BSI',
+  'CIMB Niaga',
+  'Bank Jago',
+  'SeaBank',
+  'Permata',
+];
+
+const EWALLET_PRESETS = ['GoPay', 'OVO', 'DANA', 'ShopeePay', 'LinkAja'];
+
 function WalletTypeGlyph({ type }: { type: WalletType }) {
   if (type === 'cash') return <CurrencyDollarIcon size={20} />;
   if (type === 'bank') return <CreditCardIcon size={20} />;
@@ -34,6 +48,7 @@ export function WalletsPage() {
   const [adjustWallet, setAdjustWallet] = useState<WalletItem | null>(null);
 
   const [name, setName] = useState('');
+  const [institution, setInstitution] = useState('');
   const [type, setType] = useState<WalletType>('bank');
   const [openingBalance, setOpeningBalance] = useState('0');
   const [isLiquid, setIsLiquid] = useState(true);
@@ -66,6 +81,7 @@ export function WalletsPage() {
   const openCreate = () => {
     setEditingWallet(null);
     setName('');
+    setInstitution('');
     setType('bank');
     setOpeningBalance('0');
     setIsLiquid(true);
@@ -77,6 +93,7 @@ export function WalletsPage() {
   const openEdit = (w: WalletItem) => {
     setEditingWallet(w);
     setName(w.name);
+    setInstitution(w.institution ?? '');
     setType(w.type);
     setOpeningBalance(String(w.openingBalance));
     setIsLiquid(w.isLiquid);
@@ -98,7 +115,13 @@ export function WalletsPage() {
       if (editingWallet) {
         return apiRequest(`/wallets/${editingWallet.id}`, {
           method: 'PATCH',
-          body: JSON.stringify({ name: name.trim(), type, isLiquid, isFamilyShared }),
+          body: JSON.stringify({
+            name: name.trim(),
+            institution: institution.trim() || null,
+            type,
+            isLiquid,
+            isFamilyShared,
+          }),
         });
       }
       const parsedOpening = Number(openingBalance.replace(/[^\d-]/g, '') || '0');
@@ -106,6 +129,7 @@ export function WalletsPage() {
         method: 'POST',
         body: JSON.stringify({
           name: name.trim(),
+          institution: institution.trim() || null,
           type,
           openingBalance: Math.trunc(parsedOpening),
           isLiquid,
@@ -242,6 +266,14 @@ export function WalletsPage() {
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <h2 className="truncate text-base font-semibold">{w.name}</h2>
+                        {w.institution && (
+                          <span
+                            className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+                            style={{ backgroundColor: 'var(--bg-secondary)', color: 'var(--text-primary)' }}
+                          >
+                            {w.institution}
+                          </span>
+                        )}
                         {w.isFamilyShared && (
                           <span
                             className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
@@ -373,6 +405,8 @@ export function WalletsPage() {
                 const nextType = val as WalletType;
                 setType(nextType);
                 if (!editingWallet) setIsLiquid(nextType !== 'other');
+                if (nextType === 'cash') setInstitution('Tunai');
+                else if (institution === 'Tunai') setInstitution('');
               }}
               options={[
                 { value: 'cash', label: 'Tunai' },
@@ -382,6 +416,49 @@ export function WalletsPage() {
               ]}
             />
           </div>
+
+          {(type === 'bank' || type === 'ewallet') && (
+            <div>
+              <label htmlFor="w-inst" className="mb-1.5 block text-sm font-medium">
+                {type === 'bank' ? 'Nama Bank' : 'Nama Dompet Digital'}
+              </label>
+              <div className="mb-2 flex flex-wrap gap-1.5">
+                {(type === 'bank' ? BANK_PRESETS : EWALLET_PRESETS).map((preset) => {
+                  const selected = institution.toLowerCase() === preset.toLowerCase();
+                  return (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => {
+                        setInstitution(preset);
+                        if (!name.trim()) setName(preset);
+                      }}
+                      className="min-h-[34px] rounded-full px-3 text-xs font-semibold transition-colors"
+                      style={{
+                        backgroundColor: selected ? 'var(--accent)' : 'var(--bg-secondary)',
+                        color: selected ? '#FFFFFF' : 'var(--text-primary)',
+                      }}
+                    >
+                      {preset}
+                    </button>
+                  );
+                })}
+              </div>
+              <input
+                id="w-inst"
+                type="text"
+                value={institution}
+                onChange={(e) => setInstitution(e.target.value)}
+                placeholder={
+                  type === 'bank'
+                    ? 'Atau ketik nama bank lain (mis. OCBC, Danamon)'
+                    : 'Atau ketik dompet digital lain'
+                }
+                maxLength={40}
+                className="input-field"
+              />
+            </div>
+          )}
 
           {!editingWallet && (
             <div>

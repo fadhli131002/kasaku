@@ -418,10 +418,18 @@ export async function transactionRoutes(app: FastifyInstance) {
 
     const now = new Date();
     if (existing.transferPairId) {
-      await prisma.transaction.updateMany({
-        where: { userId, transferPairId: existing.transferPairId, deletedAt: null },
-        data: { deletedAt: now },
-      });
+      if (existing.transferPairId.startsWith('ftrf_')) {
+        // Inter-member family transfer: soft-delete BOTH sides atomically so balances stay 100% synced
+        await prisma.transaction.updateMany({
+          where: { transferPairId: existing.transferPairId, deletedAt: null },
+          data: { deletedAt: now },
+        });
+      } else {
+        await prisma.transaction.updateMany({
+          where: { userId, transferPairId: existing.transferPairId, deletedAt: null },
+          data: { deletedAt: now },
+        });
+      }
     } else {
       await prisma.transaction.update({
         where: { id: existing.id },
@@ -573,6 +581,175 @@ export async function transactionRoutes(app: FastifyInstance) {
       outgoingTransactionId: result.outTx.id,
       incomingTransactionId: result.inTx.id,
       feeTransactionId: result.feeTxId,
+    });
+  });
+
+  // Inter-Member Family Transfer: e.g. Admin (BCA) -> Member (Mandiri/GoPay)
+  // Moves balance atomically between accounts in the same household without double-counting in family reports!
+  app.post('/transactions/family-transfer', { preHandler: [requireAuthCompleted] }, async (request, reply) => {
+    const body = z
+      .object({
+        fromWalletId: z.string().min(1, 'Dompet asal wajib dipilih.'),
+        toWalletId: z.string().min(1, 'Dompet tujuan anggota wajib dipilih.'),
+        amount: z.number().int().positive('Nominal transfer harus lebih dari 0.'),
+        adminFee: z.number().int().min(0).default(0),
+        occurredOn: z.string().regex(dateRegex, 'Format tanggal harus YYYY-MM-DD.'),
+        note: z.string().trim().max(250).optional().default(''),
+      })
+      .parse(request.body);
+
+    const sender = request.user!;
+
+    const [fromWallet, toWallet] = await Promise.all([
+      prisma.wallet.findFirst({
+        where: { id: body.fromWalletId, userId: sender.id, isArchived: false },
+      }),
+      prisma.wallet.findFirst({
+        where: {
+          id: body.toWalletId,
+          isArchived: false,
+          userId: { not: sender.id },
+          user: { householdId: sender.householdId, isActive: true },
+        },
+        include: {
+          user: { select: { id: true, displayName: true } },
+        },
+      }),
+    ]);
+
+    if (!fromWallet) {
+      throw new AppError(400, 'INVALID_WALLET', 'Dompet asal Anda tidak ditemukan atau sudah diarsipkan.');
+    }
+    if (!toWallet) {
+      throw new AppError(400, 'INVALID_RECIPIENT_WALLET', 'Rekening / dompet tujuan anggota tidak ditemukan.');
+    }
+
+    const recipient = toWallet.user;
+    const occurredOn = parseDateOnly(body.occurredOn);
+    const transferPairId = `ftrf_${crypto.randomBytes(8).toString('hex')}`;
+
+    const fromLabel = fromWallet.institution ? `${fromWallet.name} (${fromWallet.institution})` : fromWallet.name;
+    const toLabel = toWallet.institution ? `${toWallet.name} (${toWallet.institution})` : toWallet.name;
+
+    const result = await prisma.$transaction(async (tx) => {
+      const [outCat, inCat] = await Promise.all([
+        tx.category.upsert({
+          where: {
+            userId_kind_name: {
+              userId: sender.id,
+              kind: CategoryKind.expense,
+              name: 'Kirim Dana Keluarga',
+            },
+          },
+          update: {},
+          create: {
+            userId: sender.id,
+            kind: CategoryKind.expense,
+            name: 'Kirim Dana Keluarga',
+            isSystem: true,
+            sortOrder: 996,
+          },
+        }),
+        tx.category.upsert({
+          where: {
+            userId_kind_name: {
+              userId: recipient.id,
+              kind: CategoryKind.income,
+              name: 'Terima Dana Keluarga',
+            },
+          },
+          update: {},
+          create: {
+            userId: recipient.id,
+            kind: CategoryKind.income,
+            name: 'Terima Dana Keluarga',
+            isSystem: true,
+            sortOrder: 996,
+          },
+        }),
+      ]);
+
+      const noteOut = body.note
+        ? `Kirim ke ${recipient.displayName} (${toLabel}): ${body.note}`
+        : `Kirim ke ${recipient.displayName} (${toLabel})`;
+      const noteIn = body.note
+        ? `Kiriman dari ${sender.displayName} (${fromLabel}): ${body.note}`
+        : `Kiriman dari ${sender.displayName} (${fromLabel})`;
+
+      const outTx = await tx.transaction.create({
+        data: {
+          userId: sender.id,
+          walletId: fromWallet.id,
+          categoryId: outCat.id,
+          kind: TransactionKind.expense,
+          amount: BigInt(body.amount),
+          occurredOn,
+          note: noteOut,
+          transferPairId,
+        },
+      });
+
+      const inTx = await tx.transaction.create({
+        data: {
+          userId: recipient.id,
+          walletId: toWallet.id,
+          categoryId: inCat.id,
+          kind: TransactionKind.income,
+          amount: BigInt(body.amount),
+          occurredOn,
+          note: noteIn,
+          transferPairId,
+        },
+      });
+
+      let feeTxId: string | null = null;
+      if (body.adminFee > 0) {
+        const feeCat =
+          (await tx.category.findFirst({
+            where: { userId: sender.id, kind: CategoryKind.expense, name: 'Lainnya', isSystem: false },
+          })) ??
+          (await tx.category.findFirst({
+            where: { userId: sender.id, kind: CategoryKind.expense, isSystem: false, isArchived: false },
+          }));
+
+        if (feeCat) {
+          const feeTx = await tx.transaction.create({
+            data: {
+              userId: sender.id,
+              walletId: fromWallet.id,
+              categoryId: feeCat.id,
+              kind: TransactionKind.expense,
+              amount: BigInt(body.adminFee),
+              occurredOn,
+              note: `Biaya transfer ke ${recipient.displayName} (${toLabel})`,
+            },
+          });
+          feeTxId = feeTx.id;
+        }
+      }
+
+      // Notify recipient automatically
+      const formattedRp = `Rp ${new Intl.NumberFormat('id-ID').format(body.amount)}`;
+      await tx.notification.create({
+        data: {
+          userId: recipient.id,
+          type: 'family_transfer',
+          title: 'Dana Keluarga Masuk',
+          body: `${sender.displayName} mengirim ${formattedRp} ke ${toLabel}${body.note ? ` (${body.note})` : ''}.`,
+          link: '/transaksi',
+        },
+      });
+
+      return { outTx, inTx, feeTxId };
+    });
+
+    return reply.status(201).send({
+      transferPairId,
+      outgoingTransactionId: result.outTx.id,
+      incomingTransactionId: result.inTx.id,
+      feeTransactionId: result.feeTxId,
+      recipientName: recipient.displayName,
+      recipientWalletName: toWallet.name,
     });
   });
 }

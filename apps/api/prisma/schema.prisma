@@ -135,6 +135,7 @@ model Wallet {
   id             String     @id @default(cuid())
   userId         String     @map("user_id")
   name           String
+  institution    String?    @map("institution")
   type           WalletType
   openingBalance BigInt     @default(0) @map("opening_balance")
   isLiquid       Boolean    @default(true) @map("is_liquid")

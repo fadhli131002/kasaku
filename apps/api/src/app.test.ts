@@ -689,4 +689,101 @@ describe('API integration & user data isolation (PRD 9.5 & 9.6)', () => {
     expect(memberAllowed.json().member.id).toBe(userAId);
     expect(memberAllowed.json().wallets.length).toBeGreaterThanOrEqual(1);
   });
+
+  it('synchronizes inter-member bank transfers (Admin BCA -> Member Mandiri) and consolidated family report without double-counting', async () => {
+    const today = new Date().toISOString().slice(0, 10);
+
+    // 1. Admin creates BCA wallet with Rp 10.000.000, Member creates Mandiri wallet with Rp 0
+    const bcaRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/wallets',
+      headers: { cookie: cookieA },
+      payload: { name: 'BCA Utama', institution: 'BCA', type: 'bank', openingBalance: 10_000_000 },
+    });
+    expect(bcaRes.statusCode).toBe(201);
+    const bcaId = bcaRes.json().wallet.id;
+    expect(bcaRes.json().wallet.institution).toBe('BCA');
+
+    const mandiriRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/wallets',
+      headers: { cookie: cookieB },
+      payload: { name: 'Mandiri Belanja', institution: 'Mandiri', type: 'bank', openingBalance: 0 },
+    });
+    expect(mandiriRes.statusCode).toBe(201);
+    const mandiriId = mandiriRes.json().wallet.id;
+
+    // 2. Snapshot consolidated family report BEFORE transfer
+    const beforeRep = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/v1/family/report?month=${today.slice(0, 7)}`,
+        headers: { cookie: cookieA },
+      })
+    ).json();
+
+    // 3. Admin transfers Rp 3.000.000 + Rp 2.500 admin fee from BCA -> Member's Mandiri
+    const ftRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/transactions/family-transfer',
+      headers: { cookie: cookieA },
+      payload: {
+        fromWalletId: bcaId,
+        toWalletId: mandiriId,
+        amount: 3_000_000,
+        adminFee: 2_500,
+        occurredOn: today,
+        note: 'Uang belanja bulanan',
+      },
+    });
+    expect(ftRes.statusCode).toBe(201);
+
+    // 4. Member spends Rp 200.000 from Mandiri
+    const catsB = await app.inject({
+      method: 'GET',
+      url: '/api/v1/categories?kind=expense',
+      headers: { cookie: cookieB },
+    });
+    const catBId = catsB.json().categories[0].id;
+
+    const spendRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/transactions',
+      headers: { cookie: cookieB },
+      payload: {
+        kind: 'expense',
+        amount: 200_000,
+        occurredOn: today,
+        walletId: mandiriId,
+        categoryId: catBId,
+        note: 'Beli beras & lauk',
+      },
+    });
+    expect(spendRes.statusCode).toBe(201);
+
+    // 5. Verify consolidated family report is 100% synchronized!
+    const afterRep = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/v1/family/report?month=${today.slice(0, 7)}`,
+        headers: { cookie: cookieA },
+      })
+    ).json();
+
+    // Total family balance dropped ONLY by real spend (200k) + bank fee (2.5k) = 202.5k!
+    expect(afterRep.summary.totalFamilyBalance).toBe(beforeRep.summary.totalFamilyBalance - 202_500);
+    // Total family expense increased ONLY by 202.5k (NOT 3.202.5k — zero double-counting!)
+    expect(afterRep.summary.totalExpense).toBe(beforeRep.summary.totalExpense + 202_500);
+
+    // Exact money locations check
+    const locs = afterRep.moneyLocations as Array<{ walletId: string; institution: string | null; balance: number }>;
+    expect(locs.find((l) => l.walletId === bcaId)?.balance).toBe(6_997_500);
+    expect(locs.find((l) => l.walletId === mandiriId)?.balance).toBe(2_800_000);
+    const sumLocs = locs.reduce((acc, l) => acc + l.balance, 0);
+    expect(sumLocs).toBe(afterRep.summary.totalFamilyBalance);
+
+    // Transfer log recorded BCA -> Mandiri
+    const transfers = afterRep.familyTransfers as Array<{ fromInstitution: string; toInstitution: string; amount: number }>;
+    expect(transfers.some((t) => t.fromInstitution === 'BCA' && t.toInstitution === 'Mandiri' && t.amount === 3_000_000)).toBe(true);
+  });
 });

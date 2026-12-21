@@ -83,6 +83,7 @@ export type WalletType = 'cash' | 'bank' | 'ewallet' | 'other';
 export interface WalletItem {
   id: string;
   name: string;
+  institution?: string | null;
   type: WalletType;
   openingBalance: number;
   balance: number;
@@ -148,6 +149,7 @@ export interface DashboardSummary {
   wallets: {
     id: string;
     name: string;
+    institution?: string | null;
     type: WalletType;
     isLiquid: boolean;
     isFamilyShared?: boolean;

@@ -142,6 +142,7 @@ export async function dashboardRoutes(app: FastifyInstance) {
       return {
         id: w.id,
         name: w.name,
+        institution: w.institution ?? null,
         type: w.type,
         isLiquid: w.isLiquid,
         isFamilyShared: w.isFamilyShared,
@@ -161,6 +162,7 @@ export async function dashboardRoutes(app: FastifyInstance) {
       return {
         id: w.id,
         name: w.name,
+        institution: w.institution ?? null,
         type: w.type,
         isLiquid: w.isLiquid,
         isFamilyShared: true,
