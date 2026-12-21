@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { AnimatePresence, motion } from 'motion/react';
+import { motion } from 'motion/react';
 import {
   CameraIcon,
   ChartBarIcon,
@@ -23,7 +23,7 @@ import { apiRequest, NotificationsResponse } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext';
 import { useOffline } from '../contexts/OfflineContext';
 import { QuickAddSheet } from './QuickAddSheet';
-import { SPRING_MORPH, SPRING_SNAPPY } from './MotionPrimitives';
+import { SPRING_SNAPPY } from './MotionPrimitives';
 
 interface NavItem {
   to: string;
@@ -57,7 +57,6 @@ export function AppShell() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [quickOpen, setQuickOpen] = useState(false);
   const [quickInitialKind, setQuickInitialKind] = useState<'expense' | 'income'>('expense');
-  const [dockExpanded, setDockExpanded] = useState(false);
 
   const notifQuery = useQuery({
     queryKey: ['notifications'],
@@ -65,20 +64,6 @@ export function AppShell() {
     staleTime: 60_000,
   });
   const unreadNotifs = notifQuery.data?.unreadCount ?? 0;
-
-  // Close morphed dock menu on route change or Escape key
-  useEffect(() => {
-    setDockExpanded(false);
-  }, [location.pathname]);
-
-  useEffect(() => {
-    if (!dockExpanded) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setDockExpanded(false);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [dockExpanded]);
 
   // Handle PWA App Shortcuts (?quick=expense|income|scan) per FR-QCK-06
   useEffect(() => {
@@ -100,7 +85,6 @@ export function AppShell() {
   }, [searchParams, setSearchParams, navigate]);
 
   const openQuickAdd = (kind: 'expense' | 'income' = 'expense') => {
-    setDockExpanded(false);
     setQuickInitialKind(kind);
     setQuickOpen(true);
   };
@@ -120,23 +104,6 @@ export function AppShell() {
     '/pengaturan',
     '/admin/anggota',
   ].some((p) => location.pathname.startsWith(p));
-
-  const morphedMenuItems: (NavItem & { badge?: number })[] = [
-    { to: '/', label: 'Beranda', icon: HomeIcon },
-    { to: '/transaksi', label: 'Transaksi', icon: UnorderedListIcon },
-    { to: '/dompet', label: 'Dompet', icon: WalletIcon },
-    { to: '/anggaran', label: 'Anggaran', icon: ChartPieIcon },
-    { to: '/target', label: 'Target Keuangan', icon: TargetIcon },
-    { to: '/utang', label: 'Utang & Piutang', icon: HandHeartIcon },
-    { to: '/berulang', label: 'Transaksi Berulang', icon: ClockIcon },
-    { to: '/pindai-struk', label: 'Pindai Struk', icon: CameraIcon },
-    { to: '/laporan', label: 'Laporan & Kesehatan', icon: ChartBarIcon },
-    { to: '/notifikasi', label: 'Notifikasi', icon: FilledBellIcon, badge: unreadNotifs },
-    { to: '/pengaturan', label: 'Pengaturan', icon: GearIcon },
-    ...(user?.role === 'admin'
-      ? [{ to: '/admin/anggota', label: 'Anggota Keluarga', icon: UsersGroupIcon }]
-      : []),
-  ];
 
   const allDesktopNav = [
     ...PRIMARY_TABS,
@@ -327,172 +294,77 @@ export function AppShell() {
         </motion.div>
       </main>
 
-      {/* Backdrop when Mobile Morphing Dock is Expanded */}
-      <AnimatePresence>
-        {dockExpanded && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.18 }}
-            onClick={() => setDockExpanded(false)}
-            className="fixed inset-0 z-30 bg-black/35 md:hidden"
-            aria-hidden="true"
-          />
-        )}
-      </AnimatePresence>
-
-      {/* Mobile Morphing Liquid Obsidian Dock + Detached Quick-Add Circle (Pinterest Video 1 & 2) */}
+      {/* Mobile Liquid Glass Floating Dock + Detached Quick-Add Orb (direct fast navigation) */}
       <nav
         aria-label="Navigasi bawah"
         className="pointer-events-none fixed inset-x-0 bottom-0 z-40 flex items-end justify-center gap-2.5 px-4 pb-[max(14px,env(safe-area-inset-bottom))] md:hidden"
       >
-        <AnimatePresence mode="popLayout" initial={false}>
-          {dockExpanded ? (
-            /* Expanded Morphed Vertical Menu Card (Video 1: 00:01.000 -> 00:01.250) */
-            <motion.div
-              key="dock-menu"
-              layoutId="mobile-morph-dock"
-              transition={SPRING_MORPH}
-              role="dialog"
-              aria-label="Menu navigasi lengkap"
-              className="obsidian-dock pointer-events-auto max-h-[70dvh] w-full max-w-[270px] overflow-y-auto p-2.5 text-[#F5F5F7]"
-              style={{ borderRadius: 28 }}
-            >
-              <motion.ul
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: 0.16 }}
-                className="space-y-0.5"
-              >
-                {morphedMenuItems.map((item, idx) => {
-                  const Icon = item.icon;
-                  const active =
-                    item.to === '/'
-                      ? location.pathname === '/'
-                      : location.pathname.startsWith(item.to);
-                  return (
-                    <motion.li
-                      key={item.to}
-                      initial={{ opacity: 0, y: 6 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={{ ...SPRING_SNAPPY, delay: idx * 0.018 }}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDockExpanded(false);
-                          navigate(item.to);
-                        }}
-                        className="flex min-h-[44px] w-full items-center justify-between gap-3 rounded-2xl px-3.5 text-left text-[15px] font-medium transition-colors"
-                        style={{
-                          backgroundColor: active ? 'rgba(255, 255, 255, 0.14)' : 'transparent',
-                          color: '#F5F5F7',
-                        }}
-                      >
-                        <span className="flex items-center gap-3">
-                          <Icon size={18} />
-                          <span>{item.label}</span>
-                        </span>
-                        {item.badge && item.badge > 0 ? (
-                          <span className="tabular-nums rounded-full bg-[#3B9CFF] px-2 py-0.5 text-[11px] font-bold text-white">
-                            {item.badge}
-                          </span>
-                        ) : null}
-                      </button>
-                    </motion.li>
-                  );
-                })}
-              </motion.ul>
-            </motion.div>
-          ) : (
-            /* Compact Liquid Glass Floating Pill Dock with Curved Specular Lens (Lightwrk style) */
-            <motion.div
-              key="dock-bar"
-              layoutId="mobile-morph-dock"
-              transition={SPRING_MORPH}
-              className="obsidian-dock pointer-events-auto grid grid-cols-4 items-center gap-0.5 px-1.5 py-1.5"
-              style={{ borderRadius: 9999 }}
-            >
-              {PRIMARY_TABS.map((item) => {
-                const Icon = item.icon;
-                const active =
-                  item.to === '/'
-                    ? location.pathname === '/'
-                    : location.pathname.startsWith(item.to);
-                return (
-                  <NavLink
-                    key={item.to}
-                    to={item.to}
-                    aria-label={item.label}
-                    className="relative flex h-[50px] w-[62px] flex-col items-center justify-center gap-0.5 rounded-full transition-colors"
-                    style={{ color: active ? '#FFFFFF' : 'rgba(245, 247, 250, 0.65)' }}
-                  >
-                    {active && (
-                      <motion.span
-                        layoutId="mobile-dock-active-pill"
-                        transition={SPRING_SNAPPY}
-                        className="glass-active-lens absolute inset-0 rounded-full"
-                      />
-                    )}
-                    <span className="relative z-10">
-                      <Icon size={18} />
-                    </span>
-                    <span className="relative z-10 text-[9.5px] font-semibold tracking-tight">
-                      {item.label}
-                    </span>
-                  </NavLink>
-                );
-              })}
-
-              {/* Morph Expand Trigger (Lainnya / Menu) */}
-              <button
-                type="button"
-                aria-label="Buka menu lainnya"
-                aria-expanded={dockExpanded}
-                onClick={() => setDockExpanded(true)}
+        <div
+          className="obsidian-dock pointer-events-auto grid grid-cols-4 items-center gap-0.5 px-1.5 py-1.5"
+          style={{ borderRadius: 9999 }}
+        >
+          {PRIMARY_TABS.map((item) => {
+            const Icon = item.icon;
+            const active =
+              item.to === '/'
+                ? location.pathname === '/'
+                : location.pathname.startsWith(item.to);
+            return (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                aria-label={item.label}
                 className="relative flex h-[50px] w-[62px] flex-col items-center justify-center gap-0.5 rounded-full transition-colors"
-                style={{
-                  color: isMoreRouteActive ? '#FFFFFF' : 'rgba(245, 247, 250, 0.65)',
-                }}
+                style={{ color: active ? '#FFFFFF' : 'rgba(245, 247, 250, 0.65)' }}
               >
-                {isMoreRouteActive && (
-                  <motion.span
-                    layoutId="mobile-dock-active-pill"
-                    transition={SPRING_SNAPPY}
-                    className="glass-active-lens absolute inset-0 rounded-full"
-                  />
+                {active && (
+                  <span className="glass-active-lens absolute inset-0 rounded-full" />
                 )}
                 <span className="relative z-10">
-                  <LayoutDashboardIcon size={18} />
+                  <Icon size={18} />
                 </span>
                 <span className="relative z-10 text-[9.5px] font-semibold tracking-tight">
-                  Lainnya
+                  {item.label}
                 </span>
-                {unreadNotifs > 0 && (
-                  <span
-                    className="absolute top-2 right-3.5 z-20 h-2 w-2 rounded-full bg-[#38B6FF]"
-                    aria-hidden="true"
-                  />
-                )}
-              </button>
-            </motion.div>
-          )}
-        </AnimatePresence>
+              </NavLink>
+            );
+          })}
+
+          <NavLink
+            to="/lainnya"
+            aria-label="Lainnya"
+            className="relative flex h-[50px] w-[62px] flex-col items-center justify-center gap-0.5 rounded-full transition-colors"
+            style={{
+              color: isMoreRouteActive ? '#FFFFFF' : 'rgba(245, 247, 250, 0.65)',
+            }}
+          >
+            {isMoreRouteActive && (
+              <span className="glass-active-lens absolute inset-0 rounded-full" />
+            )}
+            <span className="relative z-10">
+              <LayoutDashboardIcon size={18} />
+            </span>
+            <span className="relative z-10 text-[9.5px] font-semibold tracking-tight">
+              Lainnya
+            </span>
+            {unreadNotifs > 0 && (
+              <span
+                className="absolute top-2 right-3.5 z-20 h-2 w-2 rounded-full bg-[#38B6FF]"
+                aria-hidden="true"
+              />
+            )}
+          </NavLink>
+        </div>
 
         {/* Detached Electric Sky-Blue Liquid Glass Quick-Add Orb */}
-        <motion.button
+        <button
           type="button"
-          whileHover={{ scale: 1.05 }}
-          whileTap={{ scale: 0.92 }}
-          transition={SPRING_SNAPPY}
           onClick={() => openQuickAdd('expense')}
           aria-label="Tambah transaksi"
-          className="glass-orb-primary pointer-events-auto flex h-[58px] w-[58px] shrink-0 items-center justify-center rounded-full text-white"
+          className="glass-orb-primary pointer-events-auto flex h-[58px] w-[58px] shrink-0 items-center justify-center rounded-full text-white transition-transform active:scale-95"
         >
           <PlusIcon size={24} />
-        </motion.button>
+        </button>
       </nav>
 
       <QuickAddSheet
