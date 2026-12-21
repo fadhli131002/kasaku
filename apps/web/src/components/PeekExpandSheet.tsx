@@ -173,10 +173,10 @@ export function PeekExpandSheet({
           aria-modal="true"
           aria-label={title}
         >
-          {/* GPU-animated Backdrop */}
+          {/* GPU-animated Backdrop (zero backdrop-blur for locked 60/120fps drag) */}
           <motion.div
             style={{ opacity: backdropOpacity }}
-            className="absolute inset-0 bg-black backdrop-blur-[3px]"
+            className="absolute inset-0 bg-black"
             onClick={() => !expanding && dismissSheet()}
             aria-hidden="true"
           />

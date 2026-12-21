@@ -191,9 +191,9 @@ export function HomePage() {
                   {walletMenuOpen && (
                     <motion.div
                       role="menu"
-                      initial={{ opacity: 0, scale: 0.88, y: -8, filter: 'blur(6px)' }}
-                      animate={{ opacity: 1, scale: 1, y: 0, filter: 'blur(0px)' }}
-                      exit={{ opacity: 0, scale: 0.9, y: -6, filter: 'blur(4px)' }}
+                      initial={{ opacity: 0, scale: 0.92, y: -6 }}
+                      animate={{ opacity: 1, scale: 1, y: 0 }}
+                      exit={{ opacity: 0, scale: 0.94, y: -4 }}
                       transition={SPRING_POPOVER}
                       style={{ transformOrigin: 'top center', borderRadius: 22 }}
                       className="obsidian-dock absolute top-11 left-1/2 z-30 w-64 -translate-x-1/2 p-1.5 text-left text-white"
@@ -263,8 +263,8 @@ export function HomePage() {
 
               <motion.p
                 key={selectedWalletId}
-                initial={{ opacity: 0, y: 6, filter: 'blur(4px)' }}
-                animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
+                initial={{ opacity: 0, y: 5 }}
+                animate={{ opacity: 1, y: 0 }}
                 transition={SPRING_SNAPPY}
                 className="tabular-nums mt-2.5 text-3xl font-extrabold tracking-tight text-white sm:text-5xl"
               >

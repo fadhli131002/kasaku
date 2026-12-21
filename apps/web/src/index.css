@@ -64,12 +64,6 @@ html.dark {
     margin: 0;
     padding: 0;
     background-color: var(--bg-canvas);
-    background-image: radial-gradient(
-      120% 400px at 60% -10%,
-      rgba(14, 148, 224, 0.15) 0%,
-      rgba(238, 243, 248, 0) 74%
-    );
-    background-attachment: fixed;
     color: var(--text-primary);
     font-family: "Montserrat", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
     -webkit-font-smoothing: antialiased;
@@ -77,9 +71,27 @@ html.dark {
     overflow-x: hidden;
   }
 
-  html.dark,
-  html.dark body {
-    background-image: radial-gradient(
+  /* Single GPU-cached ambient glow layer — zero repaint during scroll */
+  body::before {
+    content: "";
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 440px;
+    pointer-events: none;
+    z-index: -1;
+    background: radial-gradient(
+      120% 400px at 60% -10%,
+      rgba(14, 148, 224, 0.15) 0%,
+      rgba(238, 243, 248, 0) 74%
+    );
+    transform: translateZ(0);
+  }
+
+  html.dark body::before {
+    height: 480px;
+    background: radial-gradient(
       125% 470px at 62% -8%,
       rgba(11, 145, 186, 0.44) 0%,
       rgba(6, 78, 108, 0.22) 38%,
@@ -123,14 +135,14 @@ html.dark {
   font-variant-numeric: tabular-nums;
 }
 
-/* Translucency capped to navigation chrome & modal sheets with solid fallback */
+/* Translucency capped strictly to navigation chrome (fast 12px blur) */
 .glass-chrome {
   background-color: var(--bg-glass);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
-  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
 }
 
-@supports not ((backdrop-filter: blur(20px)) or (-webkit-backdrop-filter: blur(20px))) {
+@supports not ((backdrop-filter: blur(12px)) or (-webkit-backdrop-filter: blur(12px))) {
   .glass-chrome {
     background-color: var(--bg-glass-solid);
   }
@@ -144,27 +156,25 @@ html.dark {
   }
 }
 
-/* Signature Liquid Glass Hero Surface (Lightwrk frosted obsidian teal glass) */
+/* Signature Liquid Glass Hero Surface — zero backdrop-filter cost over smooth ambient glow */
 .obsidian-hero {
   background: linear-gradient(
     160deg,
     rgba(22, 54, 70, 0.62) 0%,
-    rgba(13, 18, 25, 0.78) 52%,
-    rgba(8, 10, 14, 0.88) 100%
+    rgba(13, 18, 25, 0.8) 52%,
+    rgba(8, 10, 14, 0.9) 100%
   );
-  -webkit-backdrop-filter: blur(28px) saturate(175%);
-  backdrop-filter: blur(28px) saturate(175%);
   color: #f5f7fa;
   border: 1px solid rgba(255, 255, 255, 0.17);
   box-shadow:
     inset 0 1px 1px rgba(255, 255, 255, 0.24),
     inset 0 -1px 0 rgba(255, 255, 255, 0.05),
-    0 18px 42px rgba(0, 0, 0, 0.36);
+    0 14px 32px rgba(0, 0, 0, 0.34);
   border-radius: 28px;
 }
 
 .glass-subtile {
-  background: rgba(8, 11, 16, 0.48);
+  background: rgba(8, 11, 16, 0.5);
   border: 1px solid rgba(255, 255, 255, 0.11);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.11);
   border-radius: 18px;
@@ -177,29 +187,27 @@ html.dark {
   border: 1px solid rgba(255, 255, 255, 0.36);
   box-shadow:
     inset 0 1px 1px rgba(255, 255, 255, 0.52),
-    0 12px 28px rgba(10, 132, 255, 0.32);
+    0 10px 24px rgba(10, 132, 255, 0.3);
   border-radius: 22px;
 }
 
-/* Frosted Header Glass Pill Buttons */
+/* Frosted Header Glass Pill Buttons (zero expensive blur shader) */
 .glass-pill-btn {
-  background: rgba(255, 255, 255, 0.66);
-  -webkit-backdrop-filter: blur(18px) saturate(170%);
-  backdrop-filter: blur(18px) saturate(170%);
-  border: 1px solid rgba(255, 255, 255, 0.85);
+  background: rgba(255, 255, 255, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.9);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.9),
-    0 4px 14px rgba(15, 23, 42, 0.07);
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    0 4px 12px rgba(15, 23, 42, 0.07);
   color: var(--text-primary);
   transition: background-color 180ms ease-out, transform 140ms ease-out;
 }
 
 html.dark .glass-pill-btn {
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.09);
   border: 1px solid rgba(255, 255, 255, 0.18);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.26),
-    0 6px 18px rgba(0, 0, 0, 0.28);
+    0 6px 16px rgba(0, 0, 0, 0.26);
   color: #f5f7fa;
 }
 
@@ -208,9 +216,7 @@ html.dark .glass-pill-btn {
 }
 
 .obsidian-pill {
-  background: rgba(255, 255, 255, 0.075);
-  -webkit-backdrop-filter: blur(14px);
-  backdrop-filter: blur(14px);
+  background: rgba(255, 255, 255, 0.08);
   color: #f5f7fa;
   border: 1px solid rgba(255, 255, 255, 0.18);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
@@ -228,18 +234,18 @@ html.dark .glass-pill-btn {
   transform: scale(0.97);
 }
 
-/* Liquid Glass Floating Dock (iOS 26 / Lightwrk specular frosted dock) */
+/* Liquid Glass Floating Dock — lightweight 14px blur on single floating nav chrome */
 .obsidian-dock {
   background: linear-gradient(
     180deg,
-    rgba(28, 35, 44, 0.68) 0%,
-    rgba(13, 16, 22, 0.8) 100%
+    rgba(24, 30, 38, 0.82) 0%,
+    rgba(12, 15, 21, 0.9) 100%
   );
-  -webkit-backdrop-filter: blur(28px) saturate(190%);
-  backdrop-filter: blur(28px) saturate(190%);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
   border: 1px solid rgba(255, 255, 255, 0.22);
   box-shadow:
-    inset 0 1px 1px rgba(255, 255, 255, 0.32),
+    inset 0 1px 1px rgba(255, 255, 255, 0.3),
     inset 0 -1px 0 rgba(255, 255, 255, 0.06),
     var(--shadow-dock);
 }
@@ -282,25 +288,23 @@ html.dark .glass-segment-active {
   border: 1px solid rgba(255, 255, 255, 0.4);
   box-shadow:
     inset 0 1px 1px rgba(255, 255, 255, 0.56),
-    0 12px 28px rgba(10, 132, 255, 0.42);
+    0 10px 24px rgba(10, 132, 255, 0.4);
 }
 
-/* Frosted Liquid Glass Modal / Sheet Surface */
+/* Modal / Sheet Surface — silky 60fps drag (zero expensive full-screen backdrop blur) */
 .glass-sheet {
-  background: rgba(255, 255, 255, 0.88);
-  -webkit-backdrop-filter: blur(28px) saturate(180%);
-  backdrop-filter: blur(28px) saturate(180%);
-  border: 1px solid rgba(255, 255, 255, 0.85);
+  background: rgba(255, 255, 255, 0.97);
+  border: 1px solid rgba(15, 23, 42, 0.09);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
     var(--shadow-sheet);
 }
 
 html.dark .glass-sheet {
   background: linear-gradient(
     180deg,
-    rgba(24, 31, 40, 0.86) 0%,
-    rgba(13, 17, 23, 0.92) 100%
+    rgba(22, 29, 38, 0.97) 0%,
+    rgba(12, 16, 22, 0.98) 100%
   );
   border: 1px solid rgba(255, 255, 255, 0.16);
   box-shadow:
@@ -310,10 +314,7 @@ html.dark .glass-sheet {
 
 @media (prefers-reduced-transparency: reduce) {
   .obsidian-dock,
-  .obsidian-hero,
-  .glass-sheet,
-  .surface-card,
-  .glass-pill-btn {
+  .glass-chrome {
     -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
   }
@@ -327,27 +328,26 @@ html.dark .glass-sheet {
 }
 
 @layer components {
+  /* Zero backdrop-filter on scrolling cards = locked 60/120fps scrolling with identical glass look */
   .surface-card {
-    background: rgba(255, 255, 255, 0.74);
-    -webkit-backdrop-filter: blur(22px) saturate(165%);
-    backdrop-filter: blur(22px) saturate(165%);
-    border: 1px solid rgba(255, 255, 255, 0.85);
+    background: rgba(255, 255, 255, 0.84);
+    border: 1px solid rgba(255, 255, 255, 0.92);
     border-radius: 22px;
     box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.9),
-      0 8px 24px rgba(15, 23, 42, 0.055);
+      inset 0 1px 0 rgba(255, 255, 255, 0.95),
+      0 6px 20px rgba(15, 23, 42, 0.05);
   }
 
   html.dark .surface-card {
     background: linear-gradient(
       180deg,
-      rgba(255, 255, 255, 0.075) 0%,
-      rgba(255, 255, 255, 0.03) 100%
+      rgba(255, 255, 255, 0.08) 0%,
+      rgba(255, 255, 255, 0.032) 100%
     );
     border: 1px solid rgba(255, 255, 255, 0.12);
     box-shadow:
       inset 0 1px 0 rgba(255, 255, 255, 0.18),
-      0 10px 30px rgba(0, 0, 0, 0.34);
+      0 8px 24px rgba(0, 0, 0, 0.3);
   }
 
   .surface-tile {

@@ -169,7 +169,7 @@ export function SelectField({
                     animate={{ opacity: 1 }}
                     exit={{ opacity: 0 }}
                     transition={{ duration: 0.16 }}
-                    className="absolute inset-0 bg-black/55 backdrop-blur-[2px]"
+                    className="absolute inset-0 bg-black/60"
                     onClick={() => setOpen(false)}
                     aria-hidden="true"
                   />
@@ -208,16 +208,14 @@ export function SelectField({
                     ref={menuRef}
                     initial={{
                       opacity: 0,
-                      scale: 0.94,
-                      y: coords.openUp ? 6 : -6,
-                      filter: 'blur(4px)',
+                      scale: 0.95,
+                      y: coords.openUp ? 5 : -5,
                     }}
-                    animate={{ opacity: 1, scale: 1, y: 0, filter: 'blur(0px)' }}
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
                     exit={{
                       opacity: 0,
                       scale: 0.96,
                       y: coords.openUp ? 4 : -4,
-                      filter: 'blur(3px)',
                     }}
                     transition={SPRING_POPOVER}
                     style={{

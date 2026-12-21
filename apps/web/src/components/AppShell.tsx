@@ -360,10 +360,10 @@ export function AppShell() {
               style={{ borderRadius: 28 }}
             >
               <motion.ul
-                initial={{ opacity: 0, filter: 'blur(6px)' }}
-                animate={{ opacity: 1, filter: 'blur(0px)' }}
-                exit={{ opacity: 0, filter: 'blur(4px)' }}
-                transition={{ duration: 0.2 }}
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.16 }}
                 className="space-y-0.5"
               >
                 {morphedMenuItems.map((item, idx) => {

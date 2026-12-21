@@ -320,7 +320,7 @@ export function DatePicker({
                   animate={{ opacity: 1 }}
                   exit={{ opacity: 0 }}
                   transition={{ duration: 0.16 }}
-                  className="absolute inset-0 bg-black/55 backdrop-blur-[2px]"
+                  className="absolute inset-0 bg-black/60"
                   onClick={() => setOpen(false)}
                   aria-hidden="true"
                 />
@@ -332,17 +332,17 @@ export function DatePicker({
                   initial={
                     isMobile
                       ? { y: '100%' }
-                      : { opacity: 0, scale: 0.92, y: 12, filter: 'blur(4px)' }
+                      : { opacity: 0, scale: 0.94, y: 10 }
                   }
                   animate={
                     isMobile
                       ? { y: 0 }
-                      : { opacity: 1, scale: 1, y: 0, filter: 'blur(0px)' }
+                      : { opacity: 1, scale: 1, y: 0 }
                   }
                   exit={
                     isMobile
                       ? { y: '100%' }
-                      : { opacity: 0, scale: 0.94, y: 8, filter: 'blur(3px)' }
+                      : { opacity: 0, scale: 0.95, y: 6 }
                   }
                   transition={isMobile ? SPRING_SHEET : SPRING_POPOVER}
                   className={
