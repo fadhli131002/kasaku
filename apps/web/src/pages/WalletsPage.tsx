@@ -1,0 +1,472 @@
+import React, { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ApiError, apiRequest, WalletItem, WalletType } from '../lib/api';
+import { formatRupiah, WALLET_TYPE_LABELS } from '../lib/format';
+import { useToast } from '../contexts/ToastContext';
+import { BottomSheet } from '../components/BottomSheet';
+import { RupiahInput } from '../components/RupiahInput';
+import { SelectField } from '../components/SelectField';
+import { EmptyState, ErrorState, LoadingState } from '../components/EmptyState';
+import { PageHeader } from '../components/PageHeader';
+import {
+  CreditCardIcon,
+  CurrencyDollarIcon,
+  LayersIcon,
+  PlusIcon,
+  SlidersHorizontalIcon,
+  WalletIcon,
+} from '../components/icons';
+
+function WalletTypeGlyph({ type }: { type: WalletType }) {
+  if (type === 'cash') return <CurrencyDollarIcon size={20} />;
+  if (type === 'bank') return <CreditCardIcon size={20} />;
+  if (type === 'ewallet') return <WalletIcon size={20} />;
+  return <LayersIcon size={20} />;
+}
+
+export function WalletsPage() {
+  const queryClient = useQueryClient();
+  const { showToast } = useToast();
+
+  const [showArchived, setShowArchived] = useState(false);
+  const [formOpen, setFormOpen] = useState(false);
+  const [editingWallet, setEditingWallet] = useState<WalletItem | null>(null);
+  const [adjustWallet, setAdjustWallet] = useState<WalletItem | null>(null);
+
+  const [name, setName] = useState('');
+  const [type, setType] = useState<WalletType>('bank');
+  const [openingBalance, setOpeningBalance] = useState('0');
+  const [isLiquid, setIsLiquid] = useState(true);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const [targetBalance, setTargetBalance] = useState('');
+  const [adjustNote, setAdjustNote] = useState('');
+  const [adjustError, setAdjustError] = useState<string | null>(null);
+
+  const walletsQuery = useQuery({
+    queryKey: ['wallets', showArchived],
+    queryFn: () =>
+      apiRequest<{
+        wallets: WalletItem[];
+        totalActiveBalance: number;
+        totalLiquidBalance: number;
+      }>(`/wallets?includeArchived=${showArchived}`),
+  });
+
+  const invalidate = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['wallets'] }),
+      queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] }),
+      queryClient.invalidateQueries({ queryKey: ['transactions'] }),
+      queryClient.invalidateQueries({ queryKey: ['monthly-report'] }),
+    ]);
+  };
+
+  const openCreate = () => {
+    setEditingWallet(null);
+    setName('');
+    setType('bank');
+    setOpeningBalance('0');
+    setIsLiquid(true);
+    setFormError(null);
+    setFormOpen(true);
+  };
+
+  const openEdit = (w: WalletItem) => {
+    setEditingWallet(w);
+    setName(w.name);
+    setType(w.type);
+    setOpeningBalance(String(w.openingBalance));
+    setIsLiquid(w.isLiquid);
+    setFormError(null);
+    setFormOpen(true);
+  };
+
+  const openAdjust = (w: WalletItem) => {
+    setAdjustWallet(w);
+    setTargetBalance(String(w.balance));
+    setAdjustNote('');
+    setAdjustError(null);
+  };
+
+  const saveWalletMutation = useMutation({
+    mutationFn: async () => {
+      if (!name.trim()) throw new Error('Nama dompet wajib diisi.');
+      if (editingWallet) {
+        return apiRequest(`/wallets/${editingWallet.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ name: name.trim(), type, isLiquid }),
+        });
+      }
+      const parsedOpening = Number(openingBalance.replace(/[^\d-]/g, '') || '0');
+      return apiRequest('/wallets', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: name.trim(),
+          type,
+          openingBalance: Math.trunc(parsedOpening),
+          isLiquid,
+        }),
+      });
+    },
+    onSuccess: async () => {
+      await invalidate();
+      setFormOpen(false);
+      showToast({ message: editingWallet ? 'Dompet diperbarui.' : 'Dompet baru ditambahkan.' });
+    },
+    onError: (err) => {
+      setFormError(
+        err instanceof ApiError || err instanceof Error ? err.message : 'Gagal menyimpan dompet.'
+      );
+    },
+  });
+
+  const archiveMutation = useMutation({
+    mutationFn: ({ id, isArchived }: { id: string; isArchived: boolean }) =>
+      apiRequest(`/wallets/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ isArchived }),
+      }),
+    onSuccess: async (_data, vars) => {
+      await invalidate();
+      setFormOpen(false);
+      showToast({ message: vars.isArchived ? 'Dompet diarsipkan.' : 'Dompet diaktifkan kembali.' });
+    },
+  });
+
+  const adjustMutation = useMutation({
+    mutationFn: async () => {
+      if (!adjustWallet) return;
+      const parsed = Number(targetBalance.replace(/[^\d-]/g, ''));
+      if (Number.isNaN(parsed)) throw new Error('Masukkan angka saldo yang valid.');
+      return apiRequest(`/wallets/${adjustWallet.id}/adjust`, {
+        method: 'POST',
+        body: JSON.stringify({
+          targetBalance: Math.trunc(parsed),
+          note: adjustNote.trim() || undefined,
+        }),
+      });
+    },
+    onSuccess: async () => {
+      await invalidate();
+      setAdjustWallet(null);
+      showToast({ message: 'Saldo dompet berhasil disesuaikan.' });
+    },
+    onError: (err) => {
+      setAdjustError(
+        err instanceof ApiError || err instanceof Error ? err.message : 'Gagal menyesuaikan saldo.'
+      );
+    },
+  });
+
+  const data = walletsQuery.data;
+
+  return (
+    <div className="pb-6">
+      <PageHeader
+        title="Dompet"
+        backTo="/lainnya"
+        action={
+          <button
+            type="button"
+            onClick={openCreate}
+            className="btn-primary inline-flex items-center gap-1.5 px-4 text-sm"
+          >
+            <PlusIcon size={16} />
+            <span>Tambah</span>
+          </button>
+        }
+      />
+
+      {walletsQuery.isLoading ? (
+        <LoadingState label="Memuat daftar dompet..." />
+      ) : walletsQuery.isError ? (
+        <ErrorState
+          message={
+            walletsQuery.error instanceof Error
+              ? walletsQuery.error.message
+              : 'Daftar dompet tidak dapat dimuat.'
+          }
+          onRetry={() => void walletsQuery.refetch()}
+        />
+      ) : data ? (
+        <div className="space-y-5">
+          <div className="obsidian-hero flex flex-wrap items-center justify-between gap-4 p-5 sm:p-6">
+            <div>
+              <p className="text-xs font-medium text-white/70">Total Saldo Dompet Aktif</p>
+              <p className="tabular-nums mt-1 text-3xl font-bold text-white">
+                {formatRupiah(data.totalActiveBalance)}
+              </p>
+              <p className="tabular-nums mt-1 text-xs text-white/70">
+                Dana likuid (untuk Dana Darurat): {formatRupiah(data.totalLiquidBalance)}
+              </p>
+            </div>
+            <label className="inline-flex min-h-[44px] items-center gap-2 text-sm text-white/85">
+              <input
+                type="checkbox"
+                checked={showArchived}
+                onChange={(e) => setShowArchived(e.target.checked)}
+                className="h-4 w-4 accent-[#3B9CFF]"
+              />
+              <span>Tampilkan arsip</span>
+            </label>
+          </div>
+
+          {data.wallets.length === 0 ? (
+            <EmptyState
+              icon={<WalletIcon size={24} />}
+              title="Belum ada dompet aktif"
+              description="Buat dompet seperti Tunai, Rekening Bank, atau Dompet Digital untuk mulai mencatat transaksi."
+              actionLabel="Tambah Dompet"
+              onAction={openCreate}
+            />
+          ) : (
+            <div className="space-y-3">
+              {data.wallets.map((w) => (
+                <div
+                  key={w.id}
+                  className="surface-card flex flex-col justify-between gap-3 p-4 sm:flex-row sm:items-center"
+                  style={{ opacity: w.isArchived ? 0.65 : 1 }}
+                >
+                  <div className="flex min-w-0 items-center gap-3.5">
+                    <div
+                      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl"
+                      style={{ backgroundColor: 'var(--bg-secondary)', color: 'var(--text-primary)' }}
+                    >
+                      <WalletTypeGlyph type={w.type} />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="truncate text-base font-semibold">{w.name}</h2>
+                        {w.isLiquid && (
+                          <span
+                            className="rounded-full px-2.5 py-0.5 text-[11px] font-medium"
+                            style={{ backgroundColor: 'var(--bg-secondary)', color: 'var(--text-secondary)' }}
+                          >
+                            Likuid
+                          </span>
+                        )}
+                        {w.isArchived && (
+                          <span
+                            className="rounded-full px-2.5 py-0.5 text-[11px] font-medium"
+                            style={{ backgroundColor: 'var(--warning-soft)', color: 'var(--warning)' }}
+                          >
+                            Arsip
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                        {WALLET_TYPE_LABELS[w.type]}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3 sm:justify-end">
+                    <p className="tabular-nums text-lg font-bold">{formatRupiah(w.balance)}</p>
+                    <div className="flex items-center gap-2">
+                      {!w.isArchived && (
+                        <button
+                          type="button"
+                          onClick={() => openAdjust(w)}
+                          aria-label={`Sesuaikan saldo ${w.name}`}
+                          className="btn-secondary inline-flex items-center gap-1.5 px-3 text-xs"
+                        >
+                          <SlidersHorizontalIcon size={14} />
+                          <span>Sesuaikan</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => openEdit(w)}
+                        className="btn-secondary px-3 text-xs"
+                      >
+                        Ubah
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : null}
+
+      <BottomSheet
+        open={formOpen}
+        onClose={() => setFormOpen(false)}
+        title={editingWallet ? 'Ubah Dompet' : 'Tambah Dompet'}
+        footer={
+          <div className="flex items-center gap-3">
+            {editingWallet && (
+              <button
+                type="button"
+                disabled={archiveMutation.isPending}
+                onClick={() =>
+                  archiveMutation.mutate({
+                    id: editingWallet.id,
+                    isArchived: !editingWallet.isArchived,
+                  })
+                }
+                className="btn-secondary px-4 text-sm"
+              >
+                {editingWallet.isArchived ? 'Aktifkan' : 'Arsipkan'}
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={saveWalletMutation.isPending}
+              onClick={() => saveWalletMutation.mutate()}
+              className="btn-primary flex-1 text-base"
+            >
+              {saveWalletMutation.isPending ? 'Menyimpan...' : 'Simpan'}
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-4">
+          <div>
+            <label htmlFor="w-name" className="mb-1.5 block text-sm font-medium">
+              Nama Dompet
+            </label>
+            <input
+              id="w-name"
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Contoh: BCA Utama, GoPay, Dompet Tunai"
+              maxLength={60}
+              className="input-field"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="w-type" className="mb-1.5 block text-sm font-medium">
+              Jenis Dompet
+            </label>
+            <SelectField
+              id="w-type"
+              label="Jenis Dompet"
+              value={type}
+              onChange={(val) => {
+                const nextType = val as WalletType;
+                setType(nextType);
+                if (!editingWallet) setIsLiquid(nextType !== 'other');
+              }}
+              options={[
+                { value: 'cash', label: 'Tunai' },
+                { value: 'bank', label: 'Rekening Bank' },
+                { value: 'ewallet', label: 'Dompet Digital' },
+                { value: 'other', label: 'Lainnya' },
+              ]}
+            />
+          </div>
+
+          {!editingWallet && (
+            <div>
+              <label htmlFor="w-opening" className="mb-1.5 block text-sm font-medium">
+                Saldo Awal (Rupiah)
+              </label>
+              <RupiahInput
+                id="w-opening"
+                value={openingBalance}
+                onChange={setOpeningBalance}
+                allowNegative
+                placeholder="0"
+              />
+              <p className="mt-1 text-xs" style={{ color: 'var(--text-secondary)' }}>
+                Saldo berikutnya dihitung otomatis dari transaksi dan penyesuaian saldo.
+              </p>
+            </div>
+          )}
+
+          <label className="flex min-h-[44px] items-start gap-3 pt-1">
+            <input
+              type="checkbox"
+              checked={isLiquid}
+              onChange={(e) => setIsLiquid(e.target.checked)}
+              className="mt-1 h-4 w-4 accent-[#0066D6]"
+            />
+            <span className="text-sm">
+              <strong className="block font-medium">Termasuk dana likuid</strong>
+              <span className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                Dihitung dalam indikator Dana Darurat di Kesehatan Keuangan.
+              </span>
+            </span>
+          </label>
+
+          {formError && (
+            <p role="alert" className="text-sm font-medium" style={{ color: 'var(--expense)' }}>
+              {formError}
+            </p>
+          )}
+        </div>
+      </BottomSheet>
+
+      <BottomSheet
+        open={Boolean(adjustWallet)}
+        onClose={() => setAdjustWallet(null)}
+        title="Penyesuaian Saldo"
+        footer={
+          <button
+            type="button"
+            disabled={adjustMutation.isPending}
+            onClick={() => adjustMutation.mutate()}
+            className="btn-primary w-full text-base"
+          >
+            {adjustMutation.isPending ? 'Menyimpan...' : 'Terapkan Penyesuaian'}
+          </button>
+        }
+      >
+        {adjustWallet && (
+          <div className="space-y-4">
+            <div className="rounded-2xl p-3.5 text-sm" style={{ backgroundColor: 'var(--bg-secondary)' }}>
+              <p style={{ color: 'var(--text-secondary)' }}>Saldo tercatat di {adjustWallet.name}</p>
+              <p className="tabular-nums mt-0.5 text-xl font-bold">
+                {formatRupiah(adjustWallet.balance)}
+              </p>
+            </div>
+
+            <div>
+              <label htmlFor="adj-target" className="mb-1.5 block text-sm font-medium">
+                Saldo Sebenarnya Sekarang (Rupiah)
+              </label>
+              <RupiahInput
+                id="adj-target"
+                value={targetBalance}
+                onChange={setTargetBalance}
+                allowNegative
+                placeholder="0"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="adj-note" className="mb-1.5 block text-sm font-medium">
+                Catatan (opsional)
+              </label>
+              <input
+                id="adj-note"
+                type="text"
+                value={adjustNote}
+                onChange={(e) => setAdjustNote(e.target.value)}
+                placeholder="Contoh: Selisih hitung uang tunai"
+                maxLength={200}
+                className="input-field"
+              />
+            </div>
+
+            <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+              Sistem akan membuat transaksi koreksi otomatis dengan kategori Penyesuaian Saldo yang
+              tidak memengaruhi total Pemasukan, Pengeluaran, maupun Anggaran bulanan.
+            </p>
+
+            {adjustError && (
+              <p role="alert" className="text-sm font-medium" style={{ color: 'var(--expense)' }}>
+                {adjustError}
+              </p>
+            )}
+          </div>
+        )}
+      </BottomSheet>
+    </div>
+  );
+}

@@ -1,0 +1,28 @@
+# Dependencies
+node_modules/
+.pnp/
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# Build outputs
+dist/
+build/
+.vite/
+
+# Logs & caches
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# Uploads (private receipts)
+uploads/
+storage/
+
+# Testing
+coverage/
+playwright-report/
+test-results/

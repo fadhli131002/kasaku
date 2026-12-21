@@ -1,0 +1,408 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  admin
+  member
+}
+
+enum WalletType {
+  cash
+  bank
+  ewallet
+  other
+}
+
+enum CategoryKind {
+  income
+  expense
+}
+
+enum TransactionKind {
+  income
+  expense
+  transfer
+}
+
+enum ReceiptStatus {
+  pending
+  processed
+  failed
+}
+
+enum GoalType {
+  general
+  emergency
+  house
+}
+
+enum GoalStatus {
+  active
+  paused
+  completed
+  archived
+}
+
+enum DebtDirection {
+  payable
+  receivable
+}
+
+enum DebtStatus {
+  active
+  paid
+}
+
+enum RecurringFrequency {
+  daily
+  weekly
+  monthly
+  yearly
+}
+
+model Household {
+  id        String   @id @default(cuid())
+  name      String
+  createdAt DateTime @default(now()) @map("created_at")
+
+  users User[]
+
+  @@map("households")
+}
+
+model User {
+  id                     String    @id @default(cuid())
+  householdId            String    @map("household_id")
+  username               String    @unique
+  passwordHash           String    @map("password_hash")
+  displayName            String    @map("display_name")
+  role                   UserRole  @default(member)
+  isActive               Boolean   @default(true) @map("is_active")
+  mustChangePassword     Boolean   @default(true) @map("must_change_password")
+  periodStartDay         Int       @default(1) @map("period_start_day")
+  budgetWarningThreshold Int       @default(80) @map("budget_warning_threshold")
+  failedLoginAttempts    Int       @default(0) @map("failed_login_attempts")
+  lockedUntil            DateTime? @map("locked_until")
+  createdAt              DateTime  @default(now()) @map("created_at")
+  updatedAt              DateTime  @updatedAt @map("updated_at")
+
+  household            Household             @relation(fields: [householdId], references: [id])
+  sessions             Session[]
+  wallets              Wallet[]
+  categories           Category[]
+  transactions         Transaction[]
+  transactionTemplates TransactionTemplate[]
+  receipts             Receipt[]
+  budgets              Budget[]
+  goals                Goal[]
+  goalContributions    GoalContribution[]
+  debts                Debt[]
+  debtPayments         DebtPayment[]
+  recurringRules       RecurringRule[]
+  notifications        Notification[]
+  pushSubscriptions    PushSubscription[]
+  auditLogs            AuditLog[]
+
+  @@index([householdId])
+  @@map("users")
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  userId       String   @map("user_id")
+  tokenHash    String   @unique @map("token_hash")
+  expiresAt    DateTime @map("expires_at")
+  lastActiveAt DateTime @default(now()) @map("last_active_at")
+  userAgent    String?  @map("user_agent")
+  ipAddress    String?  @map("ip_address")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+model Wallet {
+  id             String     @id @default(cuid())
+  userId         String     @map("user_id")
+  name           String
+  type           WalletType
+  openingBalance BigInt     @default(0) @map("opening_balance")
+  isLiquid       Boolean    @default(true) @map("is_liquid")
+  isArchived     Boolean    @default(false) @map("is_archived")
+  createdAt      DateTime   @default(now()) @map("created_at")
+  updatedAt      DateTime   @updatedAt @map("updated_at")
+
+  user                 User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  transactions         Transaction[]
+  transactionTemplates TransactionTemplate[]
+  goals                Goal[]
+
+  @@index([userId, isArchived])
+  @@map("wallets")
+}
+
+model Category {
+  id         String       @id @default(cuid())
+  userId     String       @map("user_id")
+  name       String
+  kind       CategoryKind
+  isSystem   Boolean      @default(false) @map("is_system")
+  isArchived Boolean      @default(false) @map("is_archived")
+  sortOrder  Int          @default(0) @map("sort_order")
+  createdAt  DateTime     @default(now()) @map("created_at")
+  updatedAt  DateTime     @updatedAt @map("updated_at")
+
+  user                 User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  transactions         Transaction[]
+  transactionTemplates TransactionTemplate[]
+  budgets              Budget[]
+
+  @@unique([userId, kind, name])
+  @@index([userId, kind, isArchived])
+  @@map("categories")
+}
+
+model Transaction {
+  id                 String          @id @default(cuid())
+  userId             String          @map("user_id")
+  walletId           String          @map("wallet_id")
+  categoryId         String          @map("category_id")
+  kind               TransactionKind
+  amount             BigInt
+  occurredOn         DateTime        @map("occurred_on") @db.Date
+  note               String          @default("")
+  isAdjustment       Boolean         @default(false) @map("is_adjustment")
+  transferPairId     String?         @map("transfer_pair_id")
+  clientId           String?         @map("client_id")
+  receiptId          String?         @map("receipt_id")
+  recurringRuleId    String?         @map("recurring_rule_id")
+  debtPaymentId      String?         @map("debt_payment_id")
+  goalContributionId String?         @map("goal_contribution_id")
+  deletedAt          DateTime?       @map("deleted_at")
+  createdAt          DateTime        @default(now()) @map("created_at")
+  updatedAt          DateTime        @updatedAt @map("updated_at")
+
+  user             User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  wallet           Wallet            @relation(fields: [walletId], references: [id])
+  category         Category          @relation(fields: [categoryId], references: [id])
+  receipt          Receipt?          @relation(fields: [receiptId], references: [id], onDelete: SetNull)
+  recurringRule    RecurringRule?    @relation(fields: [recurringRuleId], references: [id], onDelete: SetNull)
+  debtPayment      DebtPayment?      @relation(fields: [debtPaymentId], references: [id], onDelete: SetNull)
+  goalContribution GoalContribution? @relation(fields: [goalContributionId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, clientId])
+  @@index([userId, deletedAt, occurredOn(sort: Desc), createdAt(sort: Desc)])
+  @@index([userId, walletId, deletedAt])
+  @@index([userId, categoryId, deletedAt])
+  @@index([userId, transferPairId])
+  @@map("transactions")
+}
+
+model TransactionTemplate {
+  id         String          @id @default(cuid())
+  userId     String          @map("user_id")
+  name       String
+  kind       TransactionKind
+  amount     BigInt
+  walletId   String          @map("wallet_id")
+  categoryId String          @map("category_id")
+  note       String          @default("")
+  sortOrder  Int             @default(0) @map("sort_order")
+  createdAt  DateTime        @default(now()) @map("created_at")
+  updatedAt  DateTime        @updatedAt @map("updated_at")
+
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  wallet   Wallet   @relation(fields: [walletId], references: [id])
+  category Category @relation(fields: [categoryId], references: [id])
+
+  @@index([userId, sortOrder])
+  @@map("transaction_templates")
+}
+
+model Receipt {
+  id            String        @id @default(cuid())
+  userId        String        @map("user_id")
+  filePath      String        @map("file_path")
+  fileHash      String?       @map("file_hash")
+  mimeType      String        @map("mime_type")
+  status        ReceiptStatus @default(pending)
+  extractedJson Json?         @map("extracted_json")
+  confidence    Float?
+  createdAt     DateTime      @default(now()) @map("created_at")
+  updatedAt     DateTime      @updatedAt @map("updated_at")
+
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  transactions Transaction[]
+
+  @@index([userId, createdAt])
+  @@index([userId, fileHash])
+  @@map("receipts")
+}
+
+model Budget {
+  id         String   @id @default(cuid())
+  userId     String   @map("user_id")
+  categoryId String?  @map("category_id")
+  month      String
+  amount     BigInt
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  category Category? @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, month, categoryId])
+  @@index([userId, month])
+  @@map("budgets")
+}
+
+model Goal {
+  id             String     @id @default(cuid())
+  userId         String     @map("user_id")
+  sourceWalletId String?    @map("source_wallet_id")
+  type           GoalType
+  name           String
+  targetAmount   BigInt     @map("target_amount")
+  targetDate     DateTime?  @map("target_date") @db.Date
+  status         GoalStatus @default(active)
+  mortgageParams Json?      @map("mortgage_params")
+  createdAt      DateTime   @default(now()) @map("created_at")
+  updatedAt      DateTime   @updatedAt @map("updated_at")
+
+  user          User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sourceWallet  Wallet?            @relation(fields: [sourceWalletId], references: [id], onDelete: SetNull)
+  contributions GoalContribution[]
+
+  @@index([userId, status])
+  @@map("goals")
+}
+
+model GoalContribution {
+  id            String   @id @default(cuid())
+  goalId        String   @map("goal_id")
+  userId        String   @map("user_id")
+  amount        BigInt
+  contributedOn DateTime @map("contributed_on") @db.Date
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  goal         Goal          @relation(fields: [goalId], references: [id], onDelete: Cascade)
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  transactions Transaction[]
+
+  @@index([goalId, contributedOn])
+  @@index([userId, contributedOn])
+  @@map("goal_contributions")
+}
+
+model Debt {
+  id                 String        @id @default(cuid())
+  userId             String        @map("user_id")
+  direction          DebtDirection
+  counterparty       String
+  principal          BigInt
+  startDate          DateTime      @map("start_date") @db.Date
+  dueDate            DateTime?     @map("due_date") @db.Date
+  monthlyInstallment BigInt?       @map("monthly_installment")
+  interestRate       Decimal?      @map("interest_rate") @db.Decimal(5, 2)
+  status             DebtStatus    @default(active)
+  note               String        @default("")
+  createdAt          DateTime      @default(now()) @map("created_at")
+  updatedAt          DateTime      @updatedAt @map("updated_at")
+
+  user     User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  payments DebtPayment[]
+
+  @@index([userId, status, direction])
+  @@map("debts")
+}
+
+model DebtPayment {
+  id        String   @id @default(cuid())
+  debtId    String   @map("debt_id")
+  userId    String   @map("user_id")
+  amount    BigInt
+  paidOn    DateTime @map("paid_on") @db.Date
+  createdAt DateTime @default(now()) @map("created_at")
+
+  debt         Debt          @relation(fields: [debtId], references: [id], onDelete: Cascade)
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  transactions Transaction[]
+
+  @@index([debtId, paidOn])
+  @@index([userId, paidOn])
+  @@map("debt_payments")
+}
+
+model RecurringRule {
+  id        String             @id @default(cuid())
+  userId    String             @map("user_id")
+  template  Json
+  frequency RecurringFrequency
+  nextRunOn DateTime           @map("next_run_on") @db.Date
+  endOn     DateTime?          @map("end_on") @db.Date
+  isActive  Boolean            @default(true) @map("is_active")
+  createdAt DateTime           @default(now()) @map("created_at")
+  updatedAt DateTime           @updatedAt @map("updated_at")
+
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  transactions Transaction[]
+
+  @@index([userId, isActive, nextRunOn])
+  @@map("recurring_rules")
+}
+
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String    @map("user_id")
+  type      String
+  title     String
+  body      String
+  link      String?
+  dedupeKey String?   @map("dedupe_key")
+  readAt    DateTime? @map("read_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, dedupeKey])
+  @@index([userId, readAt, createdAt(sort: Desc)])
+  @@map("notifications")
+}
+
+model PushSubscription {
+  id        String   @id @default(cuid())
+  userId    String   @map("user_id")
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("push_subscriptions")
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  userId    String   @map("user_id")
+  action    String
+  entity    String
+  entityId  String?  @map("entity_id")
+  metadata  Json?
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@map("audit_logs")
+}

@@ -1,0 +1,573 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { FastifyInstance } from 'fastify';
+import { buildApp } from './app.js';
+import { prisma } from './lib/prisma.js';
+import { hashPassword } from './lib/password.js';
+import { provisionUserDefaults } from './lib/defaults.js';
+
+function extractCookieHeader(setCookie: string | string[] | undefined): string {
+  if (!setCookie) return '';
+  const arr = Array.isArray(setCookie) ? setCookie : [setCookie];
+  return arr.map((c) => c.split(';')[0]).join('; ');
+}
+
+describe('API integration & user data isolation (PRD 9.5 & 9.6)', () => {
+  let app: FastifyInstance;
+  let householdId: string;
+  let userAId: string;
+  let userBId: string;
+  let cookieA: string;
+  let cookieB: string;
+
+  const suffix = Date.now().toString(36);
+  const userAName = `test_a_${suffix}`;
+  const userBName = `test_b_${suffix}`;
+  const pass = 'TestPassword123!';
+
+  beforeAll(async () => {
+    app = await buildApp({ logger: false });
+    await app.ready();
+
+    const hh = await prisma.household.create({ data: { name: `Test HH ${suffix}` } });
+    householdId = hh.id;
+
+    const hash = await hashPassword(pass);
+
+    const a = await prisma.user.create({
+      data: {
+        householdId,
+        username: userAName,
+        displayName: 'User A',
+        passwordHash: hash,
+        role: 'admin',
+        isActive: true,
+        mustChangePassword: false,
+      },
+    });
+    const b = await prisma.user.create({
+      data: {
+        householdId,
+        username: userBName,
+        displayName: 'User B',
+        passwordHash: hash,
+        role: 'member',
+        isActive: true,
+        mustChangePassword: false,
+      },
+    });
+    userAId = a.id;
+    userBId = b.id;
+
+    await provisionUserDefaults(prisma, userAId);
+    await provisionUserDefaults(prisma, userBId);
+
+    const loginA = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      payload: { username: userAName, password: pass },
+    });
+    expect(loginA.statusCode).toBe(200);
+    cookieA = extractCookieHeader(loginA.headers['set-cookie']);
+
+    const loginB = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      payload: { username: userBName, password: pass },
+    });
+    expect(loginB.statusCode).toBe(200);
+    cookieB = extractCookieHeader(loginB.headers['set-cookie']);
+  });
+
+  afterAll(async () => {
+    await prisma.user.deleteMany({ where: { id: { in: [userAId, userBId] } } });
+    await prisma.household.delete({ where: { id: householdId } }).catch(() => {});
+    await app.close();
+    await prisma.$disconnect();
+  });
+
+  it('enforces strict data isolation between User A (Admin) and User B (Member)', async () => {
+    // User B creates a wallet and a transaction
+    const wRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/wallets',
+      headers: { cookie: cookieB },
+      payload: { name: 'Bank Rahasia B', type: 'bank', openingBalance: 1_000_000 },
+    });
+    expect(wRes.statusCode).toBe(201);
+    const walletB = wRes.json().wallet;
+
+    const catsBRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/categories?kind=expense',
+      headers: { cookie: cookieB },
+    });
+    const catB = catsBRes.json().categories[0];
+
+    const trxRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/transactions',
+      headers: { cookie: cookieB },
+      payload: {
+        kind: 'expense',
+        amount: 75_000,
+        occurredOn: '2026-12-21',
+        walletId: walletB.id,
+        categoryId: catB.id,
+        note: 'Transaksi pribadi B',
+        clientId: `idem-${suffix}`,
+      },
+    });
+    expect(trxRes.statusCode).toBe(201);
+    const trxB = trxRes.json().transaction;
+
+    // Idempotent duplicate POST with same clientId returns 200 without duplicating
+    const dupRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/transactions',
+      headers: { cookie: cookieB },
+      payload: {
+        kind: 'expense',
+        amount: 75_000,
+        occurredOn: '2026-12-21',
+        walletId: walletB.id,
+        categoryId: catB.id,
+        note: 'Transaksi pribadi B',
+        clientId: `idem-${suffix}`,
+      },
+    });
+    expect(dupRes.statusCode).toBe(200);
+    expect(dupRes.json().transaction.id).toBe(trxB.id);
+
+    // User A (even though role is admin!) CANNOT read, update, or delete User B's transaction or wallet
+    const aReadTrx = await app.inject({
+      method: 'GET',
+      url: `/api/v1/transactions/${trxB.id}`,
+      headers: { cookie: cookieA },
+    });
+    expect(aReadTrx.statusCode).toBe(404);
+
+    const aDelTrx = await app.inject({
+      method: 'DELETE',
+      url: `/api/v1/transactions/${trxB.id}`,
+      headers: { cookie: cookieA },
+    });
+    expect(aDelTrx.statusCode).toBe(404);
+
+    const aPatchWallet = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/wallets/${walletB.id}`,
+      headers: { cookie: cookieA },
+      payload: { name: 'Dibajak' },
+    });
+    expect(aPatchWallet.statusCode).toBe(404);
+
+    const aListWallets = await app.inject({
+      method: 'GET',
+      url: '/api/v1/wallets',
+      headers: { cookie: cookieA },
+    });
+    const aWalletIds = aListWallets.json().wallets.map((w: { id: string }) => w.id);
+    expect(aWalletIds).not.toContain(walletB.id);
+  });
+
+  it('computes wallet balance, excludes balance adjustments from cashflow summary, and supports soft-delete undo', async () => {
+    const wRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/wallets',
+      headers: { cookie: cookieA },
+      payload: { name: 'Rekening A', type: 'bank', openingBalance: 500_000 },
+    });
+    expect(wRes.statusCode).toBe(201);
+    const walletA = wRes.json().wallet;
+
+    const catsRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/categories?kind=expense',
+      headers: { cookie: cookieA },
+    });
+    const expCat = catsRes.json().categories[0];
+
+    const today = new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
+
+    // Create expense 100,000 -> balance should be 400,000
+    const trxRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/transactions',
+      headers: { cookie: cookieA },
+      payload: {
+        kind: 'expense',
+        amount: 100_000,
+        occurredOn: today,
+        walletId: walletA.id,
+        categoryId: expCat.id,
+        note: 'Makan siang',
+      },
+    });
+    expect(trxRes.statusCode).toBe(201);
+    const trxId = trxRes.json().transaction.id;
+
+    // Adjust balance to 450,000 (+50,000 correction)
+    const adjRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/wallets/${walletA.id}/adjust`,
+      headers: { cookie: cookieA },
+      payload: { targetBalance: 450_000, occurredOn: today, note: 'Koreksi saldo' },
+    });
+    expect(adjRes.statusCode).toBe(201);
+    expect(adjRes.json().difference).toBe(50_000);
+
+    // Dashboard summary must show totalActiveBalance = 450,000, periodExpense = 100,000, periodIncome = 0 (adjustment excluded!)
+    const summaryRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/dashboard/summary',
+      headers: { cookie: cookieA },
+    });
+    expect(summaryRes.statusCode).toBe(200);
+    const summary = summaryRes.json();
+    expect(summary.totalActiveBalance).toBe(450_000);
+    expect(summary.periodIncome).toBe(0);
+    expect(summary.periodExpense).toBe(100_000);
+
+    // Soft delete + restore undo
+    const delRes = await app.inject({
+      method: 'DELETE',
+      url: `/api/v1/transactions/${trxId}`,
+      headers: { cookie: cookieA },
+    });
+    expect(delRes.statusCode).toBe(200);
+
+    const afterDelSummary = (
+      await app.inject({
+        method: 'GET',
+        url: '/api/v1/dashboard/summary',
+        headers: { cookie: cookieA },
+      })
+    ).json();
+    expect(afterDelSummary.periodExpense).toBe(0);
+
+    const restoreRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/transactions/${trxId}/restore`,
+      headers: { cookie: cookieA },
+    });
+    expect(restoreRes.statusCode).toBe(200);
+
+    const afterRestoreSummary = (
+      await app.inject({
+        method: 'GET',
+        url: '/api/v1/dashboard/summary',
+        headers: { cookie: cookieA },
+      })
+    ).json();
+    expect(afterRestoreSummary.periodExpense).toBe(100_000);
+  });
+
+  it('tracks monthly budgets, copies previous month budgets, and generates monthly report + CSV', async () => {
+    const catsRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/categories?kind=expense',
+      headers: { cookie: cookieA },
+    });
+    const expCat = catsRes.json().categories[0];
+    const currentMonth = new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 7);
+
+    // Set category budget = 100,000 (already spent 100,000 in previous test -> exceeded!)
+    const putBudget = await app.inject({
+      method: 'PUT',
+      url: '/api/v1/budgets',
+      headers: { cookie: cookieA },
+      payload: { month: currentMonth, categoryId: expCat.id, amount: 100_000 },
+    });
+    expect(putBudget.statusCode).toBe(201);
+
+    const getBudgets = await app.inject({
+      method: 'GET',
+      url: `/api/v1/budgets?month=${currentMonth}`,
+      headers: { cookie: cookieA },
+    });
+    expect(getBudgets.statusCode).toBe(200);
+    const bJson = getBudgets.json();
+    expect(bJson.items.length).toBeGreaterThanOrEqual(1);
+    const targetItem = bJson.items.find((i: { categoryId: string }) => i.categoryId === expCat.id);
+    expect(targetItem.spent).toBe(100_000);
+    expect(targetItem.status).toBe('exceeded');
+
+    // Copy to next month
+    const [y, m] = currentMonth.split('-').map(Number);
+    const nextMonth = `${m === 12 ? y + 1 : y}-${String(m === 12 ? 1 : m + 1).padStart(2, '0')}`;
+    const copyRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/budgets/copy-previous',
+      headers: { cookie: cookieA },
+      payload: { month: nextMonth },
+    });
+    expect(copyRes.statusCode).toBe(200);
+    expect(copyRes.json().copiedCount).toBeGreaterThanOrEqual(1);
+
+    // Monthly report JSON & CSV
+    const repRes = await app.inject({
+      method: 'GET',
+      url: `/api/v1/reports/monthly?month=${currentMonth}`,
+      headers: { cookie: cookieA },
+    });
+    expect(repRes.statusCode).toBe(200);
+    const rep = repRes.json();
+    expect(rep.summary.totalExpense).toBe(100_000);
+    expect(rep.sixMonthTrend.length).toBe(6);
+    expect(rep.dailyBalanceTrend.length).toBeGreaterThanOrEqual(28);
+
+    const csvRes = await app.inject({
+      method: 'GET',
+      url: `/api/v1/reports/monthly/csv?month=${currentMonth}`,
+      headers: { cookie: cookieA },
+    });
+    expect(csvRes.statusCode).toBe(200);
+    expect(csvRes.headers['content-type']).toContain('text/csv');
+    expect(csvRes.body).toContain('RINGKASAN LAPORAN BULANAN');
+    expect(csvRes.body).toContain('Total Pengeluaran,100000');
+
+    // User B cannot see User A's budget
+    const bBudgets = await app.inject({
+      method: 'GET',
+      url: `/api/v1/budgets?month=${currentMonth}`,
+      headers: { cookie: cookieB },
+    });
+    expect(bBudgets.json().items.length).toBe(0);
+  });
+
+  it('handles goals + wallet-linked contribution (excluded from expenses), KPR sim, debts auto-paid, and financial health', async () => {
+    const walletsRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/wallets',
+      headers: { cookie: cookieA },
+    });
+    const walletA = walletsRes.json().wallets[0];
+
+    // 1. Create Emergency Goal + wallet-linked contribution
+    const gRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/goals',
+      headers: { cookie: cookieA },
+      payload: {
+        type: 'emergency',
+        name: 'Dana Darurat A',
+        targetAmount: 10_000_000,
+        sourceWalletId: walletA.id,
+      },
+    });
+    expect(gRes.statusCode).toBe(201);
+    const goalId = gRes.json().goal.id;
+
+    const beforeSummary = (
+      await app.inject({
+        method: 'GET',
+        url: '/api/v1/dashboard/summary',
+        headers: { cookie: cookieA },
+      })
+    ).json();
+
+    const contribRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/goals/${goalId}/contributions`,
+      headers: { cookie: cookieA },
+      payload: {
+        amount: 200_000,
+        linkWalletTransaction: true,
+        walletId: walletA.id,
+      },
+    });
+    expect(contribRes.statusCode).toBe(201);
+
+    const afterSummary = (
+      await app.inject({
+        method: 'GET',
+        url: '/api/v1/dashboard/summary',
+        headers: { cookie: cookieA },
+      })
+    ).json();
+
+    // FR-GOL-02: Wallet balance drops by 200k, goalsTotalSaved increases by 200k, periodExpense UNCHANGED!
+    expect(afterSummary.totalActiveBalance).toBe(beforeSummary.totalActiveBalance - 200_000);
+    expect(afterSummary.goalsTotalSaved).toBe(beforeSummary.goalsTotalSaved + 200_000);
+    expect(afterSummary.periodExpense).toBe(beforeSummary.periodExpense);
+
+    // 2. KPR Simulation
+    const kprRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/goals/mortgage-simulation',
+      headers: { cookie: cookieA },
+      payload: {
+        housePrice: 500_000_000,
+        downPaymentPercent: 20,
+        tenorYears: 15,
+        annualInterestRate: 9,
+      },
+    });
+    expect(kprRes.statusCode).toBe(200);
+    expect(kprRes.json().simulation.loanPrincipal).toBe(400_000_000);
+    expect(kprRes.json().simulation.monthlyInstallment).toBeGreaterThan(4_000_000);
+
+    // 3. Debt creation + full payment auto-marks status = paid
+    const dRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/debts',
+      headers: { cookie: cookieA },
+      payload: {
+        direction: 'payable',
+        counterparty: 'Pinjaman Teman',
+        principal: 150_000,
+        monthlyInstallment: 50_000,
+      },
+    });
+    expect(dRes.statusCode).toBe(201);
+    const debtId = dRes.json().debt.id;
+
+    const payRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/debts/${debtId}/payments`,
+      headers: { cookie: cookieA },
+      payload: {
+        amount: 150_000,
+        linkWalletTransaction: true,
+        walletId: walletA.id,
+      },
+    });
+    expect(payRes.statusCode).toBe(201);
+    expect(payRes.json().status).toBe('paid');
+    expect(payRes.json().remainingAmount).toBe(0);
+
+    // 4. Financial health (< 28 days of data -> insufficientData = true)
+    const healthRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/reports/financial-health',
+      headers: { cookie: cookieA },
+    });
+    expect(healthRes.statusCode).toBe(200);
+    expect(healthRes.json().insufficientData).toBe(true);
+    expect(healthRes.json().label).toBe('Data belum cukup');
+
+    // User B cannot see User A's goals or debts
+    const bGoals = await app.inject({
+      method: 'GET',
+      url: '/api/v1/goals',
+      headers: { cookie: cookieB },
+    });
+    expect(bGoals.json().goals.length).toBe(0);
+
+    const bDebts = await app.inject({
+      method: 'GET',
+      url: '/api/v1/debts',
+      headers: { cookie: cookieB },
+    });
+    expect(bDebts.json().debts.length).toBe(0);
+  });
+
+  it('supports wallet transfers, recurring transactions, notifications, XLSX export, and monthly PDF report (Fase 2)', async () => {
+    // Create second wallet for User A
+    const w2Res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/wallets',
+      headers: { cookie: cookieA },
+      payload: { name: 'GoPay A', type: 'ewallet', openingBalance: 100_000 },
+    });
+    expect(w2Res.statusCode).toBe(201);
+    const wallet2 = w2Res.json().wallet;
+
+    const allW = (
+      await app.inject({ method: 'GET', url: '/api/v1/wallets', headers: { cookie: cookieA } })
+    ).json();
+    const wallet1 = allW.wallets.find((w: { id: string }) => w.id !== wallet2.id);
+
+    const beforeSum = (
+      await app.inject({
+        method: 'GET',
+        url: '/api/v1/dashboard/summary',
+        headers: { cookie: cookieA },
+      })
+    ).json();
+
+    const today = new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
+
+    // 1. Transfer 50,000 from wallet1 -> wallet2
+    const trfRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/transactions/transfer',
+      headers: { cookie: cookieA },
+      payload: {
+        fromWalletId: wallet1.id,
+        toWalletId: wallet2.id,
+        amount: 50_000,
+        adminFee: 0,
+        occurredOn: today,
+        note: 'Top up e-wallet',
+      },
+    });
+    expect(trfRes.statusCode).toBe(201);
+
+    const afterSum = (
+      await app.inject({
+        method: 'GET',
+        url: '/api/v1/dashboard/summary',
+        headers: { cookie: cookieA },
+      })
+    ).json();
+
+    // Total balance and period income/expense must stay unchanged on internal transfer!
+    expect(afterSum.totalActiveBalance).toBe(beforeSum.totalActiveBalance);
+    expect(afterSum.periodIncome).toBe(beforeSum.periodIncome);
+    expect(afterSum.periodExpense).toBe(beforeSum.periodExpense);
+
+    // 2. Recurring transaction due today auto-generates 1 transaction
+    const catsRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/categories?kind=expense',
+      headers: { cookie: cookieA },
+    });
+    const expCat = catsRes.json().categories[0];
+
+    const recRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/recurring',
+      headers: { cookie: cookieA },
+      payload: {
+        name: 'Internet Bulanan',
+        kind: 'expense',
+        amount: 250_000,
+        walletId: wallet1.id,
+        categoryId: expCat.id,
+        frequency: 'monthly',
+        startOn: today,
+      },
+    });
+    expect(recRes.statusCode).toBe(201);
+    expect(recRes.json().generatedNow).toBe(1);
+
+    // 3. Notifications center
+    const notifRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/notifications',
+      headers: { cookie: cookieA },
+    });
+    expect(notifRes.statusCode).toBe(200);
+    expect(notifRes.json().notifications.length).toBeGreaterThanOrEqual(1);
+
+    // 4. Export XLSX & Monthly PDF
+    const xlsxRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/exports/transactions?format=xlsx',
+      headers: { cookie: cookieA },
+    });
+    expect(xlsxRes.statusCode).toBe(200);
+    expect(xlsxRes.headers['content-type']).toContain('spreadsheetml');
+    expect(xlsxRes.rawPayload.subarray(0, 2).toString('ascii')).toBe('PK');
+
+    const pdfRes = await app.inject({
+      method: 'GET',
+      url: `/api/v1/reports/monthly/pdf?month=${today.slice(0, 7)}`,
+      headers: { cookie: cookieA },
+    });
+    expect(pdfRes.statusCode).toBe(200);
+    expect(pdfRes.headers['content-type']).toContain('application/pdf');
+    expect(pdfRes.rawPayload.subarray(0, 4).toString('ascii')).toBe('%PDF');
+  });
+});
