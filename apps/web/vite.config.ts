@@ -62,23 +62,13 @@ export default defineConfig({
         ],
       },
       workbox: {
+        cleanupOutdatedCaches: true,
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2,otf}'],
         runtimeCaching: [
           {
-            urlPattern: ({ url }) => url.pathname.startsWith('/api/v1/auth'),
+            // Never cache private per-user API data in shared SW Cache Storage
+            urlPattern: ({ url }) => url.pathname.startsWith('/api/'),
             handler: 'NetworkOnly',
-          },
-          {
-            urlPattern: ({ url, request }) =>
-              url.pathname.startsWith('/api/v1/') && request.method === 'GET',
-            handler: 'StaleWhileRevalidate',
-            options: {
-              cacheName: 'api-read-cache',
-              expiration: {
-                maxEntries: 60,
-                maxAgeSeconds: 60 * 60 * 24,
-              },
-            },
           },
         ],
       },

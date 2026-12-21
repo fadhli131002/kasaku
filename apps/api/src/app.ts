@@ -32,6 +32,16 @@ export async function buildApp(options: { logger?: boolean } = {}) {
   app.decorateRequest('user', null);
   app.decorateRequest('sessionId', null);
 
+  // Prevent browser, proxy, or Service Worker caching of private financial API responses
+  app.addHook('onSend', async (request, reply, payload) => {
+    if (request.url.startsWith('/api/')) {
+      reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+      reply.header('Pragma', 'no-cache');
+      reply.header('Vary', 'Cookie');
+    }
+    return payload;
+  });
+
   await app.register(helmet, {
     contentSecurityPolicy: false,
     crossOriginResourcePolicy: { policy: 'same-site' },

@@ -23,6 +23,18 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+async function purgeLegacyApiCaches() {
+  if (typeof window === 'undefined' || !('caches' in window)) return;
+  try {
+    const keys = await window.caches.keys();
+    await Promise.all(
+      keys.filter((k) => k.includes('api-read-cache') || k.startsWith('api-')).map((k) => window.caches.delete(k))
+    );
+  } catch {
+    // Ignore CacheStorage errors
+  }
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const queryClient = useQueryClient();
   const [user, setUser] = useState<UserProfile | null>(null);
@@ -53,7 +65,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    void refreshUser();
+    void purgeLegacyApiCaches().finally(() => {
+      void refreshUser();
+    });
   }, [refreshUser]);
 
   // Track inactivity & visibility changes for 1-minute PIN lock (FR-AUTH-05)
@@ -96,16 +110,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [user, pinEnabled, isPinLocked]);
 
   const login = async (username: string, password: string) => {
+    await purgeLegacyApiCaches();
+    queryClient.clear();
     const data = await apiRequest<{ user: UserProfile }>('/auth/login', {
       method: 'POST',
       body: JSON.stringify({ username, password }),
     });
-    setUser(data.user);
     const enabled = hasPinLock(data.user.id);
     setPinEnabled(enabled);
     setIsPinLocked(false);
     touchLastActive(data.user.id);
-    queryClient.clear();
+    setUser(data.user);
     return data.user;
   };
 
@@ -119,10 +134,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (options?.clearPin && currentId) {
       clearPinLock(currentId);
     }
+    await purgeLegacyApiCaches();
+    queryClient.clear();
     setUser(null);
     setIsPinLocked(false);
     setPinEnabled(false);
-    queryClient.clear();
   };
 
   const unlockPin = () => {

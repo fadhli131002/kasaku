@@ -28,6 +28,7 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
       ...options,
       headers,
       credentials: 'include',
+      cache: 'no-store',
     });
   } catch {
     throw new ApiError(
