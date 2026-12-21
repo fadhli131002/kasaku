@@ -14,6 +14,7 @@ import {
   LayersIcon,
   PlusIcon,
   SlidersHorizontalIcon,
+  TrashIcon,
   WalletIcon,
 } from '../components/icons';
 
@@ -46,6 +47,8 @@ export function WalletsPage() {
   const [formOpen, setFormOpen] = useState(false);
   const [editingWallet, setEditingWallet] = useState<WalletItem | null>(null);
   const [adjustWallet, setAdjustWallet] = useState<WalletItem | null>(null);
+  const [deleteWallet, setDeleteWallet] = useState<WalletItem | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const [name, setName] = useState('');
   const [institution, setInstitution] = useState('');
@@ -75,6 +78,8 @@ export function WalletsPage() {
       queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] }),
       queryClient.invalidateQueries({ queryKey: ['transactions'] }),
       queryClient.invalidateQueries({ queryKey: ['monthly-report'] }),
+      queryClient.invalidateQueries({ queryKey: ['family-report'] }),
+      queryClient.invalidateQueries({ queryKey: ['family-accessible-members'] }),
     ]);
   };
 
@@ -158,7 +163,26 @@ export function WalletsPage() {
     onSuccess: async (_data, vars) => {
       await invalidate();
       setFormOpen(false);
+      setDeleteWallet(null);
       showToast({ message: vars.isArchived ? 'Dompet diarsipkan.' : 'Dompet diaktifkan kembali.' });
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: async (wallet: WalletItem) =>
+      apiRequest(`/wallets/${wallet.id}?force=true`, {
+        method: 'DELETE',
+      }),
+    onSuccess: async (_data, wallet) => {
+      await invalidate();
+      setDeleteWallet(null);
+      setFormOpen(false);
+      showToast({ message: `Dompet "${wallet.name}" berhasil dihapus.` });
+    },
+    onError: (err) => {
+      setDeleteError(
+        err instanceof ApiError || err instanceof Error ? err.message : 'Gagal menghapus dompet.'
+      );
     },
   });
 
@@ -327,6 +351,18 @@ export function WalletsPage() {
                           className="btn-secondary px-3 text-xs"
                         >
                           Ubah
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDeleteError(null);
+                            setDeleteWallet(w);
+                          }}
+                          aria-label={`Hapus dompet ${w.name}`}
+                          className="flex h-11 w-11 items-center justify-center rounded-2xl transition-colors"
+                          style={{ backgroundColor: 'var(--expense-soft)', color: 'var(--expense)' }}
+                        >
+                          <TrashIcon size={16} />
                         </button>
                       </div>
                     ) : (
@@ -576,6 +612,69 @@ export function WalletsPage() {
             {adjustError && (
               <p role="alert" className="text-sm font-medium" style={{ color: 'var(--expense)' }}>
                 {adjustError}
+              </p>
+            )}
+          </div>
+        )}
+      </BottomSheet>
+
+      <BottomSheet
+        open={Boolean(deleteWallet)}
+        onClose={() => setDeleteWallet(null)}
+        title="Hapus Dompet"
+        footer={
+          deleteWallet && (
+            <div className="flex items-center gap-2.5">
+              {!deleteWallet.isArchived && (
+                <button
+                  type="button"
+                  disabled={archiveMutation.isPending || deleteMutation.isPending}
+                  onClick={() =>
+                    archiveMutation.mutate({ id: deleteWallet.id, isArchived: true })
+                  }
+                  className="btn-secondary flex-1 text-sm"
+                >
+                  Arsipkan Saja
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={deleteMutation.isPending}
+                onClick={() => deleteMutation.mutate(deleteWallet)}
+                className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-2xl text-sm font-semibold text-white transition-opacity disabled:opacity-50"
+                style={{ backgroundColor: 'var(--expense)' }}
+              >
+                <TrashIcon size={16} />
+                <span>{deleteMutation.isPending ? 'Menghapus...' : 'Hapus Permanen'}</span>
+              </button>
+            </div>
+          )
+        }
+      >
+        {deleteWallet && (
+          <div className="space-y-4">
+            <div className="surface-tile p-4">
+              <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                Dompet yang akan dihapus
+              </p>
+              <p className="mt-1 text-base font-bold">
+                {deleteWallet.name}
+                {deleteWallet.institution ? ` (${deleteWallet.institution})` : ''}
+              </p>
+              <p className="tabular-nums mt-0.5 text-lg font-extrabold">
+                {formatRupiah(deleteWallet.balance)}
+              </p>
+            </div>
+
+            <p className="text-sm leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+              Menghapus permanen akan menghapus dompet ini beserta seluruh riwayat transaksi dan
+              template yang terhubung dengannya. Jika ingin menyimpan riwayat transaksi, pilih{' '}
+              <strong>Arsipkan Saja</strong>.
+            </p>
+
+            {deleteError && (
+              <p role="alert" className="text-sm font-medium" style={{ color: 'var(--expense)' }}>
+                {deleteError}
               </p>
             )}
           </div>

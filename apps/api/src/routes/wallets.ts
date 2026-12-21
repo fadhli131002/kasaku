@@ -270,4 +270,49 @@ export async function walletRoutes(app: FastifyInstance) {
       difference: bigIntToNumber(diff),
     });
   });
+
+  app.delete('/wallets/:id', { preHandler: [requireAuthCompleted] }, async (request) => {
+    const { id } = z.object({ id: z.string().min(1) }).parse(request.params);
+    const query = z
+      .object({
+        force: z.enum(['true', 'false']).optional(),
+      })
+      .parse(request.query);
+    const userId = request.user!.id;
+
+    const wallet = await prisma.wallet.findFirst({ where: { id, userId } });
+    if (!wallet) {
+      throw new AppError(404, 'NOT_FOUND', 'Dompet tidak ditemukan.');
+    }
+
+    const activeTxCount = await prisma.transaction.count({
+      where: { walletId: wallet.id, deletedAt: null },
+    });
+
+    if (activeTxCount > 0 && query.force !== 'true') {
+      throw new AppError(
+        409,
+        'WALLET_HAS_TRANSACTIONS',
+        `Dompet "${wallet.name}" masih memiliki ${activeTxCount} transaksi. Pilih hapus permanen untuk menghapus dompet beserta transaksinya, atau gunakan Arsipkan.`
+      );
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.goal.updateMany({
+        where: { sourceWalletId: wallet.id },
+        data: { sourceWalletId: null },
+      });
+      await tx.transactionTemplate.deleteMany({
+        where: { walletId: wallet.id },
+      });
+      await tx.transaction.deleteMany({
+        where: { walletId: wallet.id },
+      });
+      await tx.wallet.delete({
+        where: { id: wallet.id },
+      });
+    });
+
+    return { ok: true, id: wallet.id, deletedTransactions: activeTxCount };
+  });
 }
