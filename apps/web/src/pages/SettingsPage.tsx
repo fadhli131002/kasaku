@@ -17,7 +17,6 @@ import {
   GearIcon,
   LayersIcon,
   LockIcon,
-  LogoutIcon,
   MoonIcon,
   RightChevronIcon,
   ShieldCheckIcon,
@@ -27,7 +26,7 @@ import {
 } from '../components/icons';
 
 export function SettingsPage() {
-  const { user, refreshUser, logout, pinEnabled, refreshPinStatus } = useAuth();
+  const { user, refreshUser, pinEnabled, refreshPinStatus } = useAuth();
   const { preference, setPreference } = useTheme();
   const { showToast } = useToast();
   const queryClient = useQueryClient();
@@ -470,16 +469,6 @@ export function SettingsPage() {
             </a>
           </div>
         </section>
-
-        <button
-          type="button"
-          onClick={() => void logout()}
-          className="surface-card flex min-h-[52px] w-full items-center justify-center gap-2 text-base font-semibold transition-colors hover:bg-black/[0.025] dark:hover:bg-white/[0.03]"
-          style={{ color: 'var(--expense)' }}
-        >
-          <LogoutIcon size={19} />
-          <span>Keluar dari Akun</span>
-        </button>
       </div>
 
       <BottomSheet

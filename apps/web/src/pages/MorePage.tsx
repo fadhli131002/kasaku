@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { PageHeader } from '../components/PageHeader';
@@ -10,6 +10,7 @@ import {
   GearIcon,
   HandHeartIcon,
   LayersIcon,
+  LogoutIcon,
   RightChevronIcon,
   TargetIcon,
   UsersGroupIcon,
@@ -17,7 +18,18 @@ import {
 } from '../components/icons';
 
 export function MorePage() {
-  const { user } = useAuth();
+  const { user, logout } = useAuth();
+  const [loggingOut, setLoggingOut] = useState(false);
+
+  const handleLogout = async () => {
+    if (loggingOut) return;
+    setLoggingOut(true);
+    try {
+      await logout();
+    } finally {
+      setLoggingOut(false);
+    }
+  };
 
   const items = [
     {
@@ -143,6 +155,33 @@ export function MorePage() {
               </Link>
             </li>
           )}
+
+          <li className="hairline-t">
+            <button
+              type="button"
+              disabled={loggingOut}
+              onClick={() => void handleLogout()}
+              className="flex min-h-[64px] w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-black/[0.025] disabled:opacity-60 dark:hover:bg-white/[0.03]"
+            >
+              <div className="flex min-w-0 items-center gap-3.5">
+                <div
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl"
+                  style={{ backgroundColor: 'var(--expense-soft)', color: 'var(--expense)' }}
+                >
+                  <LogoutIcon size={20} />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[15px] font-semibold" style={{ color: 'var(--expense)' }}>
+                    {loggingOut ? 'Keluar...' : 'Keluar'}
+                  </p>
+                  <p className="truncate text-xs" style={{ color: 'var(--text-secondary)' }}>
+                    Keluar dari akun {user?.username ? `@${user.username}` : 'Anda'} di perangkat ini.
+                  </p>
+                </div>
+              </div>
+              <RightChevronIcon size={16} color="var(--expense)" />
+            </button>
+          </li>
         </ul>
       </div>
     </div>

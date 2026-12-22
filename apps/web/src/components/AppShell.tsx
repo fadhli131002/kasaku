@@ -13,6 +13,7 @@ import {
   HomeIcon,
   LayersIcon,
   LayoutDashboardIcon,
+  LogoutIcon,
   PlusIcon,
   TargetIcon,
   UnorderedListIcon,
@@ -51,7 +52,7 @@ const DESKTOP_EXTRA_LINKS: NavItem[] = [
 ];
 
 export function AppShell() {
-  const { user } = useAuth();
+  const { user, logout } = useAuth();
   const { isOnline, pendingTransactions, pendingReceipts, syncing, syncNow } = useOffline();
   const location = useLocation();
   const navigate = useNavigate();
@@ -247,6 +248,15 @@ export function AppShell() {
                   </NavLink>
                 );
               })()}
+              <button
+                type="button"
+                onClick={() => void logout()}
+                className="flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3 text-left text-[15px] font-medium transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
+                style={{ color: 'var(--expense)' }}
+              >
+                <LogoutIcon size={19} className="shrink-0" />
+                <span>Keluar</span>
+              </button>
             </nav>
           </div>
         </div>
